@@ -11,17 +11,12 @@ from wtforms import StringField, SubmitField
 from werkzeug.security import check_password_hash
 from random import shuffle
 from datetime import timedelta
-from PIL import Image
 import cv2
 from urllib.parse import quote
 from imageops import (
     HEIF_EXTS,
     IMAGE_EXTS,
-    fill_white_rect,
-    image_format,
-    is_image,
-    pad_image,
-    save_image,
+    open_upright,
 )
 from fileops import (
     IdentityConflictError,
@@ -615,10 +610,10 @@ def preview(filename):
     # HEIC/HEIF renders in Safari and nowhere else, so hand the browser a JPEG
     # re-encode at the *original* pixel dimensions: crop and white-rect
     # coordinates are measured against the displayed raster and then applied to
-    # the file by Pillow, so the two must line up pixel for pixel. EXIF is
-    # deliberately dropped -- Pillow ignores orientation on load, and an
-    # orientation tag in the preview would rotate the browser's view out of
-    # step with the pixels the server edits.
+    # the file by Pillow, so the two must line up pixel for pixel. Both sides
+    # decode with open_upright, and EXIF is deliberately dropped -- an
+    # orientation tag in the preview would make the browser rotate it a second
+    # time, out of step with the pixels the server edits.
     safe = os.path.basename(filename)
     if safe != filename or not safe.lower().endswith(HEIF_EXTS):
         flask.abort(404)
@@ -627,7 +622,7 @@ def preview(filename):
         flask.abort(404)
     buf = io.BytesIO()
     try:
-        Image.open(src).convert("RGB").save(buf, format="JPEG", quality=90)
+        open_upright(src).convert("RGB").save(buf, format="JPEG", quality=90)
     except Exception:
         flask.abort(404)
     buf.seek(0)
@@ -733,236 +728,6 @@ def upload_media():
     # up the next time the page loads.
     stampserver.reset()
     return flask.jsonify({'success': True, 'uploaded': uploaded, 'errors': errors})
-
-@bp.route("/api/rotate-image", methods=["POST"])
-@flask_login.login_required
-def rotate_image_api():
-    try:
-        data = flask.request.get_json()
-        filename = data.get('filename')
-        degrees = data.get('degrees')
-
-        if not filename or degrees is None:
-            return flask.jsonify({'success': False, 'error': 'Missing filename or degrees parameter'}), 400
-
-        # Construct full file path
-        file_path = os.path.join(RES_DIR, filename)
-
-        # Validate file exists and is an image
-        if not os.path.exists(file_path):
-            return flask.jsonify({'success': False, 'error': f'File not found: {filename}'}), 404
-
-        if not is_image(filename):
-            return flask.jsonify({'success': False, 'error': 'Only image files (PNG, JPEG, WebP, HEIC) can be rotated'}), 400
-
-        img_format = image_format(filename)
-
-        # Open image with Pillow
-        img = Image.open(file_path)
-
-        # Rotate image (Pillow uses counter-clockwise rotation, so we negate)
-        # Also, convert degrees to the format Pillow expects
-        if degrees == 90:
-            rotated_img = img.rotate(-90, expand=True)
-        elif degrees == 270:
-            rotated_img = img.rotate(90, expand=True)
-        elif degrees == 180:
-            rotated_img = img.rotate(180, expand=True)
-        else:
-            rotated_img = img.rotate(-degrees, expand=True)
-
-        # Save to temporary file first, then rename (atomic operation)
-        temp_path = file_path + '.tmp'
-        save_image(rotated_img, temp_path, img_format)
-        os.replace(temp_path, file_path)
-
-        return flask.jsonify({'success': True})
-
-    except Exception as e:
-        return flask.jsonify({'success': False, 'error': str(e)}), 500
-
-@bp.route("/api/crop-image", methods=["POST"])
-@flask_login.login_required
-def crop_image_api():
-    try:
-        data = flask.request.get_json()
-        filename = data.get('filename')
-        x = data.get('x')
-        y = data.get('y')
-        width = data.get('width')
-        height = data.get('height')
-
-        if not filename or x is None or y is None or width is None or height is None:
-            return flask.jsonify({'success': False, 'error': 'Missing required parameters'}), 400
-
-        # Construct full file path
-        file_path = os.path.join(RES_DIR, filename)
-
-        # Validate file exists and is an image
-        if not os.path.exists(file_path):
-            return flask.jsonify({'success': False, 'error': f'File not found: {filename}'}), 404
-
-        if not is_image(filename):
-            return flask.jsonify({'success': False, 'error': 'Only image files (PNG, JPEG, WebP, HEIC) can be cropped'}), 400
-
-        img_format = image_format(filename)
-
-        # Validate crop parameters
-        if width <= 0 or height <= 0:
-            return flask.jsonify({'success': False, 'error': 'Width and height must be positive'}), 400
-
-        # Open image with Pillow
-        img = Image.open(file_path)
-        img_width, img_height = img.size
-
-        # Validate crop bounds
-        if x < 0 or y < 0 or x + width > img_width or y + height > img_height:
-            return flask.jsonify({'success': False, 'error': f'Crop bounds exceed image dimensions ({img_width}x{img_height})'}), 400
-
-        # Crop image (box is left, upper, right, lower)
-        cropped_img = img.crop((x, y, x + width, y + height))
-
-        # Save to temporary file first, then rename (atomic operation)
-        temp_path = file_path + '.tmp'
-        save_image(cropped_img, temp_path, img_format)
-        os.replace(temp_path, file_path)
-
-        return flask.jsonify({'success': True})
-
-    except Exception as e:
-        return flask.jsonify({'success': False, 'error': str(e)}), 500
-
-@bp.route("/api/whiteout-image", methods=["POST"])
-@flask_login.login_required
-def whiteout_image_api():
-    try:
-        data = flask.request.get_json()
-        filename = data.get('filename')
-        x = data.get('x')
-        y = data.get('y')
-        width = data.get('width')
-        height = data.get('height')
-
-        if not filename or x is None or y is None or width is None or height is None:
-            return flask.jsonify({'success': False, 'error': 'Missing required parameters'}), 400
-
-        # Construct full file path
-        file_path = os.path.join(RES_DIR, filename)
-
-        # Validate file exists and is an image
-        if not os.path.exists(file_path):
-            return flask.jsonify({'success': False, 'error': f'File not found: {filename}'}), 404
-
-        if not is_image(filename):
-            return flask.jsonify({'success': False, 'error': 'Only image files (PNG, JPEG, WebP, HEIC) can be edited'}), 400
-
-        img_format = image_format(filename)
-
-        # Validate rectangle parameters
-        if width <= 0 or height <= 0:
-            return flask.jsonify({'success': False, 'error': 'Width and height must be positive'}), 400
-
-        # Open image with Pillow
-        img = Image.open(file_path)
-        img_width, img_height = img.size
-
-        # Validate rectangle bounds
-        if x < 0 or y < 0 or x + width > img_width or y + height > img_height:
-            return flask.jsonify({'success': False, 'error': f'Rectangle bounds exceed image dimensions ({img_width}x{img_height})'}), 400
-
-        # Fill the selected rectangle with opaque white
-        whited_img = fill_white_rect(img, x, y, width, height)
-
-        # Save to temporary file first, then rename (atomic operation)
-        temp_path = file_path + '.tmp'
-        save_image(whited_img, temp_path, img_format)
-        os.replace(temp_path, file_path)
-
-        return flask.jsonify({'success': True})
-
-    except Exception as e:
-        return flask.jsonify({'success': False, 'error': str(e)}), 500
-
-@bp.route("/api/pad-image", methods=["POST"])
-@flask_login.login_required
-def pad_image_api():
-    try:
-        data = flask.request.get_json()
-        filename = data.get('filename')
-
-        if not filename:
-            return flask.jsonify({'success': False, 'error': 'Missing filename parameter'}), 400
-
-        file_path = os.path.join(RES_DIR, filename)
-
-        if not os.path.exists(file_path):
-            return flask.jsonify({'success': False, 'error': f'File not found: {filename}'}), 404
-
-        if not is_image(filename):
-            return flask.jsonify({'success': False, 'error': 'Only image files (PNG, JPEG, WebP, HEIC) can be padded'}), 400
-
-        try:
-            top = int(data.get('top', 0))
-            bottom = int(data.get('bottom', 0))
-            left = int(data.get('left', 0))
-            right = int(data.get('right', 0))
-        except (TypeError, ValueError):
-            return flask.jsonify({'success': False, 'error': 'Padding values must be integers'}), 400
-
-        if min(top, bottom, left, right) < 0:
-            return flask.jsonify({'success': False, 'error': 'Padding values must be non-negative'}), 400
-
-        if (top + bottom + left + right) == 0:
-            return flask.jsonify({'success': False, 'error': 'At least one side must be greater than zero'}), 400
-
-        img_format = image_format(filename)
-
-        img = Image.open(file_path)
-        padded = pad_image(img, top, bottom, left, right)
-
-        temp_path = file_path + '.tmp'
-        save_image(padded, temp_path, img_format)
-        os.replace(temp_path, file_path)
-
-        return flask.jsonify({'success': True})
-
-    except Exception as e:
-        return flask.jsonify({'success': False, 'error': str(e)}), 500
-
-@bp.route("/api/duplicate-image", methods=["POST"])
-@flask_login.login_required
-def duplicate_image_api():
-    try:
-        data = flask.request.get_json()
-        filename = data.get('filename')
-
-        if not filename:
-            return flask.jsonify({'success': False, 'error': 'Missing filename parameter'}), 400
-
-        # Construct full file path
-        file_path = os.path.join(RES_DIR, filename)
-
-        # Validate file exists and is an image
-        if not os.path.exists(file_path):
-            return flask.jsonify({'success': False, 'error': f'File not found: {filename}'}), 404
-
-        if not is_image(filename):
-            return flask.jsonify({'success': False, 'error': 'Only image files (PNG, JPEG, WebP, HEIC) can be duplicated'}), 400
-
-        img_format = image_format(filename)
-
-        # Preserves the full stamp prefix, sub-stamps included.
-        new_filename = unique_suffixed_name(RES_DIR, filename, "_copy")
-        new_file_path = os.path.join(RES_DIR, new_filename)
-
-        # Copy the file using Pillow to ensure proper image handling
-        img = Image.open(file_path)
-        save_image(img, new_file_path, img_format)
-
-        return flask.jsonify({'success': True, 'new_filename': new_filename})
-
-    except Exception as e:
-        return flask.jsonify({'success': False, 'error': str(e)}), 500
 
 @bp.route("/api/save-screenshot", methods=["POST"])
 @flask_login.login_required

@@ -142,3 +142,4 @@ def test_edit_replacing_original_queues_and_leaves_deck(monkeypatch, tmp_path):
     assert not source.exists()
     module.edit_jobs.run_pending()
     assert Image.open(source).size == (5, 5)
+

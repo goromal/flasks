@@ -184,3 +184,92 @@ def test_video_trim_without_reencode_rejects_crop(tmp_path):
             {'type': 'trim', 'reencode': False, 'points': [{'type': 'start', 'time': 0.5}]},
         ], copy=True)
     assert sorted(path.name for path in tmp_path.iterdir()) == [source.name]
+
+
+def _oriented_photo(path):
+    # Raw sensor layout is 400x300 landscape with a red left half; EXIF
+    # Orientation 6 (rotate 90 CW to view) makes browsers show it 300x400 with
+    # the red half on top -- the space the UI measures selections in.
+    raw = Image.new('RGB', (400, 300), 'blue')
+    raw.paste((255, 0, 0), (0, 0, 200, 300))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    raw.save(path, exif=exif.tobytes())
+
+
+@pytest.mark.parametrize('name', ['photo.jpg', 'photo.webp'])
+def test_crop_uses_displayed_orientation(tmp_path, name):
+    source = tmp_path / name
+    _oriented_photo(source)
+    # A tall selection only fits the displayed 300x400 view, not the raw 400x300.
+    result = edit_and_stamp(str(tmp_path), name, [], [
+        {'type': 'crop', 'x': 10, 'y': 20, 'width': 150, 'height': 350},
+    ], copy=True)
+    with Image.open(tmp_path / result) as edited:
+        assert edited.size == (150, 350)
+        assert edited.getexif().get(0x0112) in (None, 1)
+        red, green, blue = edited.convert('RGB').getpixel((75, 10))
+        assert red > 200 and blue < 60
+        red, green, blue = edited.convert('RGB').getpixel((75, 340))
+        assert blue > 200 and red < 60
+
+
+@pytest.mark.parametrize('bad', [10.5, '10', True, None])
+def test_crop_rejects_non_pixel_values(tmp_path, bad):
+    source = tmp_path / 'photo.png'
+    Image.new('RGB', (80, 60), 'red').save(source)
+    with pytest.raises(ValueError, match='whole number'):
+        edit_and_stamp(str(tmp_path), source.name, [], [
+            {'type': 'crop', 'x': 0, 'y': 0, 'width': bad, 'height': 20},
+        ], copy=True)
+    assert sorted(path.name for path in tmp_path.iterdir()) == [source.name]
+
+
+def test_crop_accepts_integral_floats(tmp_path):
+    source = tmp_path / 'photo.png'
+    Image.new('RGB', (80, 60), 'red').save(source)
+    result = edit_and_stamp(str(tmp_path), source.name, [], [
+        {'type': 'crop', 'x': 1.0, 'y': 2, 'width': 33.0, 'height': 21},
+    ], copy=True)
+    with Image.open(tmp_path / result) as edited:
+        assert edited.size == (33, 21)
+
+
+def _test_video(path, size, *extra):
+    subprocess.run([
+        'ffmpeg', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
+        '-i', f'testsrc=size={size}:rate=10', '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(path),
+    ], check=True)
+    if extra:
+        rotated = path.with_name('rotated_' + path.name)
+        subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', *extra, '-i', str(path), '-c', 'copy', str(rotated)], check=True)
+        os.replace(rotated, path)
+
+
+def _video_dims(path):
+    capture = cv2.VideoCapture(str(path))
+    try:
+        return int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)), int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    finally:
+        capture.release()
+
+
+def test_video_crop_rejects_odd_pixels_instead_of_rounding(tmp_path):
+    source = tmp_path / 'clip.mp4'
+    _test_video(source, '64x48')
+    with pytest.raises(ValueError, match='even'):
+        edit_and_stamp(str(tmp_path), source.name, [], [
+            {'type': 'crop', 'x': 1, 'y': 0, 'width': 31, 'height': 21},
+        ], copy=True)
+    assert sorted(path.name for path in tmp_path.iterdir()) == [source.name]
+
+
+def test_video_crop_uses_displayed_rotation(tmp_path):
+    # Phone video: 64x48 frames with rotation metadata, shown 48x64 in the browser.
+    source = tmp_path / 'clip.mp4'
+    _test_video(source, '64x48', '-display_rotation', '90')
+    assert _video_dims(source) == (48, 64)
+    result = edit_and_stamp(str(tmp_path), source.name, [], [
+        {'type': 'crop', 'x': 2, 'y': 4, 'width': 30, 'height': 56},
+    ], copy=True)
+    assert _video_dims(tmp_path / result) == (30, 56)
