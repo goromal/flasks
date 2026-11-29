@@ -251,7 +251,8 @@ class QueueStore:
         current = self.read().get("current")
         return bool(current and current.get("cancel_requested"))
 
-    def finish_current(self, status, error=None, output=None, fit=None):
+    def finish_current(self, status, error=None, output=None, fit=None,
+                       output_ref=None):
         with self._lock:
             data = self._read()
             job = data.get("current")
@@ -259,7 +260,8 @@ class QueueStore:
                 return None
             dur = eta.seconds_since(job.get("started_at"))
             job.update(status=status, error=error, output=output, fit=fit,
-                       finished_at=eta.now_iso(), duration=dur)
+                       output_ref=output_ref, finished_at=eta.now_iso(),
+                       duration=dur)
             data["results"].append(job)
             data["current"] = None
             self._write(data)
@@ -308,6 +310,9 @@ class QueueStore:
                     "basename": j.get("basename"),
                     "error": j.get("error"), "duration": j.get("duration"),
                     "fit": j.get("fit"),
+                    # The result's picker value in the output dir, for
+                    # re-feeding it as the next edit's input in place.
+                    "output_ref": j.get("output_ref"),
                     "has_image": os.path.exists(self.image_path(j["id"])),
                     "has_crop": os.path.exists(self.crop_image_path(j["id"]))}
                    for j in data["results"]]
@@ -438,7 +443,7 @@ class Scheduler:
             self.run_lock.release()
 
     def _write_outputs(self, job_id, img, source_path, rect, basename=None,
-                       scale=1.0):
+                       scale=1.0, saved_ref=None):
         """Model output first, then the composite: a composite failure must not
         cost the result the GPU actually produced.
 
@@ -447,11 +452,15 @@ class Scheduler:
         zero-byte file behind -- and snapshot() reports has_image from the
         file's mere existence, which would put a broken thumbnail in the
         results gallery for a job that failed.
+
+        Returns the result's picker value in the output dir: ``saved_ref``
+        (where SaveImage put the model output) for a whole-image run, the
+        composite's own file for a cropped one, or None if neither exists.
         """
         if not rect:
             with open(self.store.image_path(job_id), "wb") as f:
                 f.write(img)
-            return
+            return saved_ref
         with open(self.store.crop_image_path(job_id), "wb") as f:
             f.write(img)
         composited = crop.composite(source_path, rect, img, scale)
@@ -460,8 +469,10 @@ class Scheduler:
         # See JobStore._write_outputs: the composite must reach the output dir
         # to be re-feedable, since SaveImage only ever saw the crop.
         if self.output_dir:
-            crop.save_composite(self.output_dir, source_path, composited,
-                                basename)
+            rel = crop.save_composite(self.output_dir, source_path, composited,
+                                      basename)
+            return rel + image_refs.OUTPUT_SUFFIX
+        return None
 
     def _run_job(self, job):
         staged_path = None
@@ -531,14 +542,19 @@ class Scheduler:
             client_id = uuid.uuid4().hex
             if self.store.current_cancel_requested():
                 raise runner.RunnerError("cancelled")
+            saved = []
             img = self._execute(self.client, graph, client_id,
                                 on_progress=self.store.set_current_progress,
                                 on_prompt_id=self._on_prompt_id,
-                                on_events=self._on_events)
-            self._write_outputs(job["id"], img, source_path, rect, basename,
-                                (fit_info or {}).get("scale", 1.0))
+                                on_events=self._on_events,
+                                on_output=saved.append)
+            output_ref = self._write_outputs(
+                job["id"], img, source_path, rect, basename,
+                (fit_info or {}).get("scale", 1.0),
+                saved[0] if saved else None)
             dur = self.store.finish_current(
-                "success", output="queue/" + job["id"] + ".png", fit=fit_info)
+                "success", output="queue/" + job["id"] + ".png", fit=fit_info,
+                output_ref=output_ref)
             if dur is not None:
                 eta.record_completion(self.store.state_dir, job["workflow"],
                                       record_pixels or 0, dur)

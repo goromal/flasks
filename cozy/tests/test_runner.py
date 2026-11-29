@@ -50,6 +50,27 @@ def test_execute_success_reports_progress_and_returns_bytes():
     assert seen == [50]
 
 
+def test_execute_reports_the_output_dir_picker_value():
+    msgs = [{"type": "execution_success", "data": {"prompt_id": "pid"}}]
+    history = {"pid": {"outputs": {"9": {"images": [
+        {"filename": "o.png", "subfolder": "sub", "type": "output"}]}}}}
+    seen = []
+    runner.execute(FakeClient(msgs, history=history), {}, "cid",
+                   on_output=seen.append, sleep=lambda s: None)
+    assert seen == ["sub/o.png [output]"]
+
+
+def test_execute_reports_no_output_ref_for_temp_images():
+    # A PreviewImage lands in ComfyUI's temp dir, which the picker cannot read.
+    msgs = [{"type": "execution_success", "data": {"prompt_id": "pid"}}]
+    history = {"pid": {"outputs": {"9": {"images": [
+        {"filename": "o.png", "type": "temp"}]}}}}
+    seen = []
+    runner.execute(FakeClient(msgs, history=history), {}, "cid",
+                   on_output=seen.append, sleep=lambda s: None)
+    assert seen == []
+
+
 def test_execute_raises_on_execution_error():
     msgs = [{"type": "execution_error",
              "data": {"prompt_id": "pid", "exception_message": "boom"}}]

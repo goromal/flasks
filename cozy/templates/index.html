@@ -1357,6 +1357,45 @@
             return b;
         }
 
+        // Only results saved in the output dir get one, and only if some
+        // workflow can take an input image.
+        const EDIT_WORKFLOWS = [...workflowSel.options].map(o => o.value)
+            .filter(w => WORKFLOW_KINDS[w] === "edit");
+        function useOutputButton(j) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "q-load";
+            b.textContent = "↪ Use output";
+            b.title = "Load this result as the input image in the Single tab";
+            b.addEventListener("click", (ev) => { ev.stopPropagation(); useOutputInSingle(j); });
+            return b;
+        }
+
+        // Make a finished job's output the Single tab's input image, for
+        // follow-on stages, selecting the file where ComfyUI saved it. The
+        // prompt and other settings are left as they are; the workflow only
+        // changes if the current one takes no image, preferring the job's own.
+        async function useOutputInSingle(j) {
+            tabSingle.click();
+            showError("");
+            if (currentKind() !== "edit") {
+                workflowSel.value = EDIT_WORKFLOWS.includes(j.workflow) ? j.workflow : EDIT_WORKFLOWS[0];
+            }
+            setCropMode(false);
+            // Loaded before applyKind, which would otherwise start its own
+            // load and reset the picker after we set it.
+            await loadInputImages();
+            clearRemoteImage();
+            imageSelect.value = j.output_ref;
+            if (imageSelect.value !== j.output_ref) {
+                showError("That output is no longer in the output dir.");
+            }
+            clearCropRect();
+            updatePreview();
+            applyKind();
+            window.scrollTo(0, 0);
+        }
+
         // Fill the Single tab from a queued or finished job's definition, ready
         // to be edited and generated or queued again. Nothing is saved until
         // then, and Clear wipes it like anything typed by hand.
@@ -1410,7 +1449,8 @@
         let lastResultsSig = null;
         function renderResults(results) {
             const sig = results.map(j => j.id + ":" + (j.has_image ? 1 : 0) + ":" +
-                                    (j.has_crop ? 1 : 0) + ":" + j.status).join(",");
+                                    (j.has_crop ? 1 : 0) + ":" + j.status + ":" +
+                                    (j.output_ref ? 1 : 0)).join(",");
             if (sig === lastResultsSig) return;
             lastResultsSig = sig;
             const res = document.getElementById("q-results");
@@ -1446,6 +1486,7 @@
                     cap.textContent = j.workflow + "  " + formatDuration(j.duration);
                 }
                 cap.appendChild(load);
+                if (j.output_ref && EDIT_WORKFLOWS.length) cap.appendChild(useOutputButton(j));
                 fig.appendChild(cap);
                 res.appendChild(fig);
             });
