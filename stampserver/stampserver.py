@@ -11,16 +11,12 @@ from wtforms import StringField, SubmitField
 from werkzeug.security import check_password_hash
 from random import shuffle
 from datetime import timedelta
-from PIL import Image
 import cv2
 from urllib.parse import quote
 from imageops import (
     HEIF_EXTS,
     IMAGE_EXTS,
-    image_format,
-    is_image,
     open_upright,
-    save_image,
 )
 from fileops import (
     IdentityConflictError,
@@ -38,7 +34,7 @@ from fileops import (
     unique_suffixed_name,
     validate_stamp_name,
 )
-from mediaops import edit_and_stamp, render_edit
+from mediaops import edit_and_stamp
 from jobs import EditJobs
 
 # Video containers the server can surface and edit. MOV (QuickTime) is treated
@@ -732,92 +728,6 @@ def upload_media():
     # up the next time the page loads.
     stampserver.reset()
     return flask.jsonify({'success': True, 'uploaded': uploaded, 'errors': errors})
-
-def _edit_image_in_place(verb, operation):
-    """Apply one image edit to the file named in the request, in place.
-
-    These routes predate the queued stamp-form edits; they go through the same
-    render_edit so orientation, validation and the output size check match.
-    """
-    data = flask.request.get_json(silent=True) or {}
-    filename = data.get('filename')
-    if not filename:
-        return flask.jsonify({'success': False, 'error': 'Missing filename parameter'}), 400
-    if os.path.basename(filename) != filename:
-        return flask.jsonify({'success': False, 'error': f'Invalid filename: {filename}'}), 400
-    file_path = os.path.join(RES_DIR, filename)
-    if not os.path.isfile(file_path):
-        return flask.jsonify({'success': False, 'error': f'File not found: {filename}'}), 404
-    if not is_image(filename):
-        return flask.jsonify({'success': False, 'error': f'Only image files (PNG, JPEG, WebP, HEIC) can be {verb}'}), 400
-    operation = dict(operation, **{key: data.get(key, operation[key]) for key in operation if key != 'type'})
-    temp_path = file_path + '.tmp'
-    try:
-        render_edit(file_path, temp_path, filename, [operation])
-        os.replace(temp_path, file_path)
-    except ValueError as e:
-        return flask.jsonify({'success': False, 'error': str(e)}), 400
-    except Exception as e:
-        return flask.jsonify({'success': False, 'error': str(e)}), 500
-    finally:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-    return flask.jsonify({'success': True})
-
-@bp.route("/api/rotate-image", methods=["POST"])
-@flask_login.login_required
-def rotate_image_api():
-    return _edit_image_in_place('rotated', {'type': 'rotate', 'degrees': None})
-
-@bp.route("/api/crop-image", methods=["POST"])
-@flask_login.login_required
-def crop_image_api():
-    return _edit_image_in_place('cropped', {'type': 'crop', 'x': None, 'y': None, 'width': None, 'height': None})
-
-@bp.route("/api/whiteout-image", methods=["POST"])
-@flask_login.login_required
-def whiteout_image_api():
-    return _edit_image_in_place('edited', {'type': 'whiteout', 'x': None, 'y': None, 'width': None, 'height': None})
-
-@bp.route("/api/pad-image", methods=["POST"])
-@flask_login.login_required
-def pad_image_api():
-    return _edit_image_in_place('padded', {'type': 'pad', 'top': 0, 'bottom': 0, 'left': 0, 'right': 0})
-
-@bp.route("/api/duplicate-image", methods=["POST"])
-@flask_login.login_required
-def duplicate_image_api():
-    try:
-        data = flask.request.get_json()
-        filename = data.get('filename')
-
-        if not filename:
-            return flask.jsonify({'success': False, 'error': 'Missing filename parameter'}), 400
-
-        # Construct full file path
-        file_path = os.path.join(RES_DIR, filename)
-
-        # Validate file exists and is an image
-        if not os.path.exists(file_path):
-            return flask.jsonify({'success': False, 'error': f'File not found: {filename}'}), 404
-
-        if not is_image(filename):
-            return flask.jsonify({'success': False, 'error': 'Only image files (PNG, JPEG, WebP, HEIC) can be duplicated'}), 400
-
-        img_format = image_format(filename)
-
-        # Preserves the full stamp prefix, sub-stamps included.
-        new_filename = unique_suffixed_name(RES_DIR, filename, "_copy")
-        new_file_path = os.path.join(RES_DIR, new_filename)
-
-        # Copy the file using Pillow to ensure proper image handling
-        img = Image.open(file_path)
-        save_image(img, new_file_path, img_format)
-
-        return flask.jsonify({'success': True, 'new_filename': new_filename})
-
-    except Exception as e:
-        return flask.jsonify({'success': False, 'error': str(e)}), 500
 
 @bp.route("/api/save-screenshot", methods=["POST"])
 @flask_login.login_required

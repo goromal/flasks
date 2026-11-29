@@ -143,25 +143,3 @@ def test_edit_replacing_original_queues_and_leaves_deck(monkeypatch, tmp_path):
     module.edit_jobs.run_pending()
     assert Image.open(source).size == (5, 5)
 
-
-def test_legacy_crop_route_uses_displayed_orientation(monkeypatch, tmp_path):
-    module = _server(monkeypatch, tmp_path)
-    module.app.register_blueprint(module.bp)
-    module.login_manager.init_app(module.app)
-    module.app.config['LOGIN_DISABLED'] = True
-    source = tmp_path / 'photo.jpg'
-    exif = Image.Exif()
-    exif[0x0112] = 6
-    Image.new('RGB', (40, 30), 'red').save(source, exif=exif.tobytes())
-    client = module.app.test_client()
-    url = module.urlroot.rstrip('/') + '/api/crop-image'
-
-    bad = client.post(url, json={'filename': 'photo.jpg', 'x': 0, 'y': 0, 'width': 10.5, 'height': 35})
-    assert bad.status_code == 400
-    escape = client.post(url, json={'filename': '../photo.jpg', 'x': 0, 'y': 0, 'width': 10, 'height': 35})
-    assert escape.status_code == 400
-
-    ok = client.post(url, json={'filename': 'photo.jpg', 'x': 0, 'y': 0, 'width': 10, 'height': 35})
-    assert ok.get_json() == {'success': True}
-    with Image.open(source) as edited:
-        assert edited.size == (10, 35)
