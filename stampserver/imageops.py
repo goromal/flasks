@@ -1,4 +1,4 @@
-from PIL import Image
+from PIL import Image, ImageOps
 import pillow_heif
 
 # HEIC/HEIF is not a built-in Pillow format; registering the plugin teaches
@@ -24,6 +24,21 @@ def image_format(filename):
     if lower.endswith(HEIF_EXTS):
         return "HEIF"
     return "PNG"
+
+
+def open_upright(path):
+    """Load path into memory as it is meant to be viewed.
+
+    Browsers apply a JPEG/WebP EXIF Orientation tag when they display an image,
+    and report naturalWidth/naturalHeight for that oriented view, so every edit
+    rectangle the UI sends is measured in it. Pillow does not apply the tag on
+    load, so without this transpose a phone photo is cropped in its raw sensor
+    layout: the wrong region, or a bounds error for a tall selection. HEIF needs
+    nothing here -- pillow-heif applies orientation itself and resets the tag.
+    The tag is dropped from the result, so a saved edit stays upright.
+    """
+    with Image.open(path) as opened:
+        return ImageOps.exif_transpose(opened)
 
 
 def save_image(img, path, img_format):

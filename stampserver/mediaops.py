@@ -8,26 +8,36 @@ import cv2
 from PIL import Image
 
 from fileops import IdentityConflictError, build_stamped, identity_index, identity_key, parse_stamped, unique_suffixed_name
-from imageops import fill_white_rect, image_format, is_image, pad_image, save_image
+from imageops import fill_white_rect, image_format, is_image, open_upright, pad_image, save_image
+
+
+def _whole(operation, key):
+    """operation[key] as a whole number (pixels or degrees).
+
+    int() would quietly truncate 10.7 to 10 or accept "10" and True, so a bad
+    client could get a different size than it asked for instead of an error.
+    """
+    value = operation.get(key)
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f'Edit {key} must be a whole number')
+    return value
 
 
 def _rectangle(operation, width, height):
-    x = int(operation['x'])
-    y = int(operation['y'])
-    rect_width = int(operation['width'])
-    rect_height = int(operation['height'])
+    x, y, rect_width, rect_height = (_whole(operation, key) for key in ('x', 'y', 'width', 'height'))
     if x < 0 or y < 0 or rect_width <= 0 or rect_height <= 0 or x + rect_width > width or y + rect_height > height:
         raise ValueError('Edit rectangle is outside the media bounds')
     return x, y, rect_width, rect_height
 
 
 def _render_image(source, output, filename, operations):
-    with Image.open(source) as opened:
-        image = opened.copy()
+    image = open_upright(source)
     for operation in operations:
         kind = operation['type']
         if kind == 'rotate':
-            degrees = int(operation['degrees'])
+            degrees = _whole(operation, 'degrees')
             if degrees not in (90, 180, 270):
                 raise ValueError('Unsupported image rotation')
             image = image.rotate(-degrees, expand=True)
@@ -38,13 +48,29 @@ def _render_image(source, output, filename, operations):
             else:
                 image = fill_white_rect(image, x, y, width, height)
         elif kind == 'pad':
-            sides = [int(operation[side]) for side in ('top', 'bottom', 'left', 'right')]
+            sides = [_whole(operation, side) for side in ('top', 'bottom', 'left', 'right')]
             if min(sides) < 0 or not any(sides):
                 raise ValueError('Padding must be non-negative and nonempty')
             image = pad_image(image, *sides)
         else:
             raise ValueError(f'Unsupported image edit: {kind}')
     save_image(image, output, image_format(filename))
+    with Image.open(output) as saved:
+        _check_size(saved.size, image.size)
+
+
+def _check_size(actual, expected):
+    if tuple(actual) != tuple(expected):
+        raise RuntimeError(f'Edited media is {actual[0]}x{actual[1]}, expected {expected[0]}x{expected[1]}')
+
+
+def _video_size(path):
+    """Displayed (rotation-applied) frame size, matching the browser's videoWidth/videoHeight."""
+    capture = cv2.VideoCapture(path)
+    try:
+        return int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)), int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    finally:
+        capture.release()
 
 
 def _segments(points, duration):
@@ -116,10 +142,14 @@ def _render_video(source, output, operations):
         kind = operation['type']
         if kind == 'crop':
             x, y, crop_width, crop_height = _rectangle(operation, width, height)
+            # Re-encoded output is 4:2:0, which has no odd sizes or offsets:
+            # ffmpeg would silently round 301x201 down to 300x200.
+            if (x | y | crop_width | crop_height) & 1:
+                raise ValueError('Video crop position and size must be even numbers of pixels')
             filters.append(f'crop={crop_width}:{crop_height}:{x}:{y}')
             width, height = crop_width, crop_height
         elif kind == 'rotate':
-            degrees = int(operation['degrees'])
+            degrees = _whole(operation, 'degrees')
             rotation = {90: 'transpose=1', 180: 'vflip,hflip', 270: 'transpose=2'}
             if degrees not in rotation:
                 raise ValueError('Unsupported video rotation')
@@ -168,6 +198,7 @@ def _render_video(source, output, operations):
     if output.lower().endswith(('.mp4', '.mov')):
         command += ['-movflags', '+faststart']
     _run_ffmpeg(command + [output, '-y'])
+    _check_size(_video_size(output), (width, height))
 
 
 def resolve_target(directory, filename, new_path, operations, copy):

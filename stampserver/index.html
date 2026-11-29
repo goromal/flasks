@@ -402,6 +402,14 @@
             border-radius: 6px;
         }
 
+        .crop-fields {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px 14px;
+            margin-top: 6px;
+        }
+        .crop-fields input { width: 80px; }
+
         /* Edit points list */
         .edit-points-section {
             display: none;
@@ -961,7 +969,13 @@
                     <button class="btn" id="cancelCropBtn" onclick="cancelCrop()" style="display: none;">Cancel</button>
                 </div>
                 <div id="cropInfo" class="crop-info" style="display: none;">
-                    Drag edges or corners to adjust crop area
+                    <div>Drag edges or corners, or type exact pixels:</div>
+                    <div class="crop-fields">
+                        <label>X <input type="number" id="cropX" min="0" step="1"></label>
+                        <label>Y <input type="number" id="cropY" min="0" step="1"></label>
+                        <label>W <input type="number" id="cropW" min="1" step="1"></label>
+                        <label>H <input type="number" id="cropH" min="1" step="1"></label>
+                    </div>
                 </div>
             </div>
 
@@ -1021,7 +1035,14 @@
                     <button class="btn" id="cancelVideoCropBtn" onclick="cancelVideoCrop()" style="display: none;">Cancel</button>
                 </div>
                 <div id="videoCropInfo" class="crop-info" style="display: none;">
-                    Drag edges or corners to adjust crop area
+                    <div>Drag edges or corners, or type exact pixels:</div>
+                    <div class="crop-fields">
+                        <label>X <input type="number" id="videoCropX" min="0" step="2"></label>
+                        <label>Y <input type="number" id="videoCropY" min="0" step="2"></label>
+                        <label>W <input type="number" id="videoCropW" min="2" step="2"></label>
+                        <label>H <input type="number" id="videoCropH" min="2" step="2"></label>
+                    </div>
+                    <div>Video crops use even pixel values.</div>
                 </div>
             </div>
 
@@ -1627,10 +1648,61 @@
             if (bar) bar.classList.remove('active');
         }
 
+        // ===== SELECTION <-> SOURCE PIXELS =====
+        // Overlay rects live in canvas (display) pixels; edits apply in source
+        // pixels. The X/Y/W/H fields, the white-rect readout and the queued edit
+        // all come from this one conversion, so the size shown is the size cut.
+        // `step` is 2 for video: its 4:2:0 output has no odd sizes or offsets.
+
+        function clampSelection(sel, srcW, srcH, step) {
+            const axis = (pos, len, src) => {
+                const span = Math.floor(src / step) * step;
+                const start = Math.min(Math.max(0, Math.round(pos / step) * step), span - step);
+                return [start, Math.max(step, Math.min(Math.round(len / step) * step, span - start))];
+            };
+            const [x, width] = axis(sel.x, sel.width, srcW);
+            const [y, height] = axis(sel.y, sel.height, srcH);
+            return { x, y, width, height };
+        }
+
+        function selectionToSource(rect, canvas, srcW, srcH, step) {
+            const sx = srcW / canvas.width, sy = srcH / canvas.height;
+            const x = Math.round(rect.left * sx / step) * step, y = Math.round(rect.top * sy / step) * step;
+            return clampSelection({ x, y,
+                width: Math.round(rect.right * sx / step) * step - x,
+                height: Math.round(rect.bottom * sy / step) * step - y }, srcW, srcH, step);
+        }
+
+        function sourceToRect(sel, canvas, srcW, srcH) {
+            return { left: sel.x / srcW * canvas.width, top: sel.y / srcH * canvas.height,
+                     right: (sel.x + sel.width) / srcW * canvas.width,
+                     bottom: (sel.y + sel.height) / srcH * canvas.height };
+        }
+
+        function writeSelectionFields(prefix, sel) {
+            const set = (key, v) => { const el = document.getElementById(prefix + key); if (el) el.value = v; };
+            set('X', sel.x); set('Y', sel.y); set('W', sel.width); set('H', sel.height);
+        }
+
+        // Typed values are committed on 'change' (blur/Enter) so the clamp never
+        // fights the user mid-keystroke.
+        function bindSelectionFields(prefix, onChange) {
+            ['X', 'Y', 'W', 'H'].forEach(key => {
+                const el = document.getElementById(prefix + key);
+                if (!el || el.dataset.bound) return;
+                el.dataset.bound = '1';
+                el.addEventListener('change', () => {
+                    const v = k => parseInt(document.getElementById(prefix + k).value, 10) || 0;
+                    onChange({ x: v('X'), y: v('Y'), width: v('W'), height: v('H') });
+                });
+            });
+        }
+
         // ===== IMAGE CROP =====
 
         let cropMode = false;
         let cropRect = { left: 0, top: 0, right: 0, bottom: 0 };
+        let cropSel = null;  // exact source pixels the queued crop will use
         let dragState = null, dragStartX = 0, dragStartY = 0, initialCropRect = null, resizeObserver = null;
 
         window.addEventListener('load', function() {
@@ -1670,6 +1742,9 @@
                     right: (stagedCrop.x + stagedCrop.width) / img.naturalWidth * canvas.width,
                     bottom: (stagedCrop.y + stagedCrop.height) / img.naturalHeight * canvas.height }
                 : { left: margin, top: margin, right: canvas.width - margin, bottom: canvas.height - margin };
+            cropSel = stagedCrop
+                ? { x: stagedCrop.x, y: stagedCrop.y, width: stagedCrop.width, height: stagedCrop.height }
+                : selectionToSource(cropRect, canvas, img.naturalWidth, img.naturalHeight, 1);
             setupCropHandlers();
             drawCropOverlay();
             showFloatingActions(applyCrop, cancelCrop, 'Queue Crop');
@@ -1853,7 +1928,7 @@
             ul.insertBefore(frag, anchor);
         }
 
-        function drawOverlay(canvas, rect, infoEl) {
+        function drawOverlay(canvas, rect) {
             const ctx = canvas.getContext('2d');
             ctx.clearRect(0, 0, canvas.width, canvas.height);
             ctx.fillStyle = 'rgba(0,0,0,0.5)';
@@ -1871,29 +1946,34 @@
              [rect.left,(rect.top+rect.bottom)/2],[rect.right,(rect.top+rect.bottom)/2]].forEach(([cx,cy]) => {
                 ctx.beginPath(); ctx.arc(cx,cy,hs/3,0,2*Math.PI); ctx.fill(); ctx.stroke();
             });
-            if (infoEl) infoEl.textContent = `Selection: ${Math.round(w)}x${Math.round(h)} at (${Math.round(rect.left)}, ${Math.round(rect.top)})`;
         }
 
         function setupCropHandlers() {
             const canvas = document.getElementById('cropCanvas');
-            makeCropHandlers(canvas, () => cropRect, r => { cropRect = r; drawCropOverlay(); });
+            const img = document.getElementById('currentImage');
+            makeCropHandlers(canvas, () => cropRect, r => {
+                cropRect = r;
+                cropSel = selectionToSource(r, canvas, img.naturalWidth, img.naturalHeight, 1);
+                drawCropOverlay();
+            });
+            bindSelectionFields('crop', sel => {
+                cropSel = clampSelection(sel, img.naturalWidth, img.naturalHeight, 1);
+                cropRect = sourceToRect(cropSel, canvas, img.naturalWidth, img.naturalHeight);
+                drawCropOverlay();
+            });
         }
 
         function drawCropOverlay() {
-            drawOverlay(document.getElementById('cropCanvas'), cropRect, document.getElementById('cropInfo'));
+            drawOverlay(document.getElementById('cropCanvas'), cropRect);
+            if (cropSel) writeSelectionFields('crop', cropSel);
         }
 
         function applyCrop() {
             const img = document.getElementById('currentImage');
-            const scaleX = img.naturalWidth/img.offsetWidth, scaleY = img.naturalHeight/img.offsetHeight;
-            const w = cropRect.right-cropRect.left, h = cropRect.bottom-cropRect.top;
-            if (w<=0||h<=0) { showStatus('Error: Invalid crop area', true); return; }
-            const ax=Math.floor(cropRect.left*scaleX), ay=Math.floor(cropRect.top*scaleY);
-            const aw=Math.floor(cropRect.right*scaleX)-ax, ah=Math.floor(cropRect.bottom*scaleY)-ay;
-            const sx=Math.max(0,Math.min(ax,img.naturalWidth-1)), sy=Math.max(0,Math.min(ay,img.naturalHeight-1));
-            const sw=Math.max(1,Math.min(aw,img.naturalWidth-sx)), sh=Math.max(1,Math.min(ah,img.naturalHeight-sy));
+            if (!cropSel || !img.naturalWidth || !img.naturalHeight) { showStatus('Error: Invalid crop area', true); return; }
+            const sel = cropSel;
             cancelCrop();
-            stagedCrop = { type: 'crop', x: sx, y: sy, width: sw, height: sh };
+            stagedCrop = { type: 'crop', ...sel };
             updateStagedSummary();
             showStatus('Crop queued; use the stamp form to apply it.');
         }
@@ -1987,20 +2067,20 @@
                 ctx.beginPath(); ctx.arc(cx,cy,hs/3,0,2*Math.PI); ctx.fill(); ctx.stroke();
             });
             const infoEl = document.getElementById('whiteRectInfo');
-            if (infoEl) infoEl.textContent = `White rectangle: ${Math.round(w)}x${Math.round(h)} at (${Math.round(rect.left)}, ${Math.round(rect.top)})`;
+            const img = document.getElementById('currentImage');
+            if (infoEl && img.naturalWidth && img.naturalHeight) {
+                const sel = selectionToSource(rect, canvas, img.naturalWidth, img.naturalHeight, 1);
+                infoEl.textContent = `White rectangle: ${sel.width}x${sel.height} px at (${sel.x}, ${sel.y})`;
+            }
         }
 
         function applyWhiteRect() {
             const img = document.getElementById('currentImage');
-            const scaleX = img.naturalWidth/img.offsetWidth, scaleY = img.naturalHeight/img.offsetHeight;
             const w = whiteRect.right-whiteRect.left, h = whiteRect.bottom-whiteRect.top;
-            if (w<=0||h<=0) { showStatus('Error: Invalid rectangle', true); return; }
-            const ax=Math.floor(whiteRect.left*scaleX), ay=Math.floor(whiteRect.top*scaleY);
-            const aw=Math.floor(whiteRect.right*scaleX)-ax, ah=Math.floor(whiteRect.bottom*scaleY)-ay;
-            const sx=Math.max(0,Math.min(ax,img.naturalWidth-1)), sy=Math.max(0,Math.min(ay,img.naturalHeight-1));
-            const sw=Math.max(1,Math.min(aw,img.naturalWidth-sx)), sh=Math.max(1,Math.min(ah,img.naturalHeight-sy));
+            if (w<=0||h<=0||!img.naturalWidth||!img.naturalHeight) { showStatus('Error: Invalid rectangle', true); return; }
+            const sel = selectionToSource(whiteRect, document.getElementById('whiteRectCanvas'), img.naturalWidth, img.naturalHeight, 1);
             cancelWhiteRect();
-            stagedWhiteout = { type: 'whiteout', x: sx, y: sy, width: sw, height: sh };
+            stagedWhiteout = { type: 'whiteout', ...sel };
             updateStagedSummary();
             showStatus('White rectangle queued; use the stamp form to apply it.');
         }
@@ -2036,6 +2116,7 @@
 
         let videoCropMode = false;
         let videoCropRect = { left: 0, top: 0, right: 0, bottom: 0 };
+        let videoCropSel = null;  // exact source pixels the queued crop will use
         let videoResizeObserver = null;
 
         function updateVideoCropCanvasSize() {
@@ -2061,7 +2142,22 @@
                     right: (stagedVideoCrop.x + stagedVideoCrop.width) / video.videoWidth * canvas.width,
                     bottom: (stagedVideoCrop.y + stagedVideoCrop.height) / video.videoHeight * canvas.height }
                 : { left: margin, top: margin, right: canvas.width-margin, bottom: canvas.height-margin };
-            makeCropHandlers(canvas, () => videoCropRect, r => { videoCropRect = r; drawVideoCropOverlay(); });
+            videoCropSel = stagedVideoCrop
+                ? { x: stagedVideoCrop.x, y: stagedVideoCrop.y, width: stagedVideoCrop.width, height: stagedVideoCrop.height }
+                : video.videoWidth && video.videoHeight
+                    ? selectionToSource(videoCropRect, canvas, video.videoWidth, video.videoHeight, 2) : null;
+            makeCropHandlers(canvas, () => videoCropRect, r => {
+                videoCropRect = r;
+                if (video.videoWidth && video.videoHeight)
+                    videoCropSel = selectionToSource(r, canvas, video.videoWidth, video.videoHeight, 2);
+                drawVideoCropOverlay();
+            });
+            bindSelectionFields('videoCrop', sel => {
+                if (!video.videoWidth || !video.videoHeight) return;
+                videoCropSel = clampSelection(sel, video.videoWidth, video.videoHeight, 2);
+                videoCropRect = sourceToRect(videoCropSel, canvas, video.videoWidth, video.videoHeight);
+                drawVideoCropOverlay();
+            });
             drawVideoCropOverlay();
             showFloatingActions(applyVideoCrop, cancelVideoCrop, 'Queue Crop');
             renderQueuedPreview();
@@ -2094,22 +2190,18 @@
         }
 
         function drawVideoCropOverlay() {
-            drawOverlay(document.getElementById('videoCropCanvas'), videoCropRect, document.getElementById('videoCropInfo'));
+            drawOverlay(document.getElementById('videoCropCanvas'), videoCropRect);
+            if (videoCropSel) writeSelectionFields('videoCrop', videoCropSel);
         }
 
         function applyVideoCrop() {
             const video = document.getElementById('currentVideo');
             if (!video.videoWidth || !video.videoHeight) { showStatus('Error: Video dimensions not available yet', true); return; }
-            const scaleX = video.videoWidth/video.offsetWidth, scaleY = video.videoHeight/video.offsetHeight;
-            const w = videoCropRect.right-videoCropRect.left, h = videoCropRect.bottom-videoCropRect.top;
-            if (w<=0||h<=0) { showStatus('Error: Invalid crop area', true); return; }
-            const ax=Math.floor(videoCropRect.left*scaleX), ay=Math.floor(videoCropRect.top*scaleY);
-            const aw=(Math.floor((videoCropRect.right-videoCropRect.left)*scaleX))&~1;
-            const ah=(Math.floor((videoCropRect.bottom-videoCropRect.top)*scaleY))&~1;
-            const sx=Math.max(0,Math.min(ax,video.videoWidth-1)), sy=Math.max(0,Math.min(ay,video.videoHeight-1));
-            const sw=Math.max(2,Math.min(aw,video.videoWidth-sx)), sh=Math.max(2,Math.min(ah,video.videoHeight-sy));
+            // Selected before metadata loaded: convert the drawn rect now.
+            const sel = videoCropSel || selectionToSource(videoCropRect, document.getElementById('videoCropCanvas'),
+                video.videoWidth, video.videoHeight, 2);
             cancelVideoCrop();
-            stagedVideoCrop = { type: 'crop', x: sx, y: sy, width: sw, height: sh };
+            stagedVideoCrop = { type: 'crop', ...sel };
             updateStagedSummary();
             showStatus('Video crop queued; use the stamp form to apply it.');
         }
