@@ -807,6 +807,12 @@ def create_app(store, workflows, workflow_dir, username, subdomain="/cozy",
                 total += j["eta"]
         total += len(snap["jobs"]) * scheduler.rest_gap
         snap["total_eta"] = total or None
+        # A Flush (or anything else) may have removed a result's file from the
+        # output dir; drop the ref so the UI stops offering to re-feed it.
+        for j in snap["results"]:
+            if j.get("output_ref") and not image_refs.resolve(
+                    input_dir, output_dir, j["output_ref"]):
+                j["output_ref"] = None
         return flask.jsonify(snap)
 
     @bp.route("/api/queue/image", methods=["GET"])

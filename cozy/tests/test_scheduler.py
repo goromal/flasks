@@ -26,7 +26,8 @@ def _make(tmp_path, execute, gaps):
 def test_runs_jobs_in_order_and_records(tmp_path):
     order = []
 
-    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None):
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None,
+                on_output=None):
         order.append(cid)
         return b"IMG"
 
@@ -42,7 +43,8 @@ def test_runs_jobs_in_order_and_records(tmp_path):
 def test_continue_on_failure(tmp_path):
     calls = []
 
-    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None):
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None,
+                on_output=None):
         calls.append(1)
         if len(calls) == 1:
             raise runner.RunnerError("boom")
@@ -59,7 +61,8 @@ def test_continue_on_failure(tmp_path):
 def test_gap_between_but_not_after_last(tmp_path):
     gaps = []
 
-    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None):
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None,
+                on_output=None):
         return b"IMG"
 
     store, sched = _make(tmp_path, execute, gaps)
@@ -77,7 +80,8 @@ def test_resume_finalizes_leftover_current(tmp_path):
                        "started_at": eta.now_iso()}
     store._write(data)
 
-    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None):
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None,
+                on_output=None):
         return b"IMG"
 
     _, sched = _make(tmp_path, execute, [])
@@ -93,7 +97,8 @@ def test_remote_edit_job_staged_by_default(tmp_path, monkeypatch):
     # for "edit workflow requires an input image" on remote edit queue jobs.
     seen = {}
 
-    def fake_execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None):
+    def fake_execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None,
+                     on_output=None):
         return b"IMG"
 
     def fake_load_patch(path, prompt, w, h, image=None, basename=None):
@@ -134,7 +139,8 @@ def test_cropped_queue_job_writes_composite_and_crop(tmp_path):
     src = tmp_path / "a.png"
     src.write_bytes(_png((200, 160), (10, 20, 30)))
 
-    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None):
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None,
+                on_output=None):
         return _png((64, 64), (200, 100, 50))
 
     store, sched = _make(tmp_path, execute, [])
@@ -158,7 +164,8 @@ def test_queue_job_basename_reaches_the_graph_and_the_composite(tmp_path):
     outdir = tmp_path / "out"
     seen = {}
 
-    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None):
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None,
+                on_output=None):
         return _png((64, 64), (200, 100, 50))
 
     def load_patch(path, prompt, w, h, image=None, basename=None):
@@ -185,7 +192,8 @@ def test_staged_crop_is_deleted_after_the_job(tmp_path):
     src = tmp_path / "a.png"
     src.write_bytes(_png((200, 160), (10, 20, 30)))
 
-    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None):
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None,
+                on_output=None):
         return _png((64, 64), (1, 2, 3))
 
     store, sched = _make(tmp_path, execute, [])
@@ -200,7 +208,8 @@ def test_cropped_queue_job_records_rect_area_as_eta_pixels(tmp_path):
     src = tmp_path / "a.png"
     src.write_bytes(_png((200, 160), (10, 20, 30)))
 
-    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None):
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None,
+                on_output=None):
         return _png((64, 64), (1, 2, 3))
 
     store, sched = _make(tmp_path, execute, [])
@@ -216,7 +225,8 @@ def test_queue_cropped_job_saves_the_composite_to_the_output_dir(tmp_path):
     src = tmp_path / "a.png"
     src.write_bytes(_png((200, 160), (10, 20, 30)))
 
-    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None):
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None,
+                on_output=None):
         return _png((64, 64), (200, 100, 50))
 
     store, sched = _make(tmp_path, execute, [])
@@ -228,6 +238,22 @@ def test_queue_cropped_job_saves_the_composite_to_the_output_dir(tmp_path):
     with Image.open(str(saved[0])) as im:
         assert im.size == (200, 160)
         assert im.getpixel((64, 32)) == (200, 100, 50)
+    # The result points at that composite in place, for re-feeding.
+    res = store.read()["results"][0]
+    assert res["output_ref"] == saved[0].name + " [output]"
+
+
+def test_queue_job_records_where_saveimage_put_its_output(tmp_path):
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None,
+                on_output=None):
+        on_output("sub/o_00001_.png [output]")
+        return b"IMG"
+
+    store, sched = _make(tmp_path, execute, [])
+    store.add_job({"workflow": "imggen"})
+    _drain(sched)
+    res = store.snapshot([])["results"][0]
+    assert res["output_ref"] == "sub/o_00001_.png [output]"
 
 
 # --- input-size ceiling -----------------------------------------------------
@@ -260,7 +286,8 @@ def test_oversize_whole_image_queue_job_is_fitted_and_reaped(tmp_path):
     (tmp_path / "big.png").write_bytes(_noisy_png((600, 600)))
     seen = {}
 
-    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None):
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None,
+                on_output=None):
         return _png((64, 64), (1, 2, 3))
 
     def load_patch(path, prompt, w, h, image=None, basename=None):
@@ -283,7 +310,8 @@ def test_oversize_whole_image_queue_job_is_fitted_and_reaped(tmp_path):
 def test_oversize_cropped_queue_job_composites_into_a_shrunk_canvas(tmp_path):
     (tmp_path / "big.png").write_bytes(_noisy_png((600, 600)))
 
-    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None):
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None,
+                on_output=None):
         return _png((64, 64), (200, 100, 50))
 
     store, sched = _make_bounded(tmp_path, execute, 20 * 1024)
@@ -301,7 +329,8 @@ def test_whole_image_queue_job_within_budget_is_untouched(tmp_path):
     (tmp_path / "small.png").write_bytes(_png((64, 64), (10, 20, 30)))
     seen = {}
 
-    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None):
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None,
+                on_output=None):
         return _png((64, 64), (1, 2, 3))
 
     def load_patch(path, prompt, w, h, image=None, basename=None):
@@ -319,7 +348,8 @@ def test_whole_image_queue_job_within_budget_is_untouched(tmp_path):
 
 
 def test_non_edit_queue_job_is_untouched(tmp_path):
-    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None):
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None, on_events=None,
+                on_output=None):
         return b"IMG"
 
     store, sched = _make_bounded(tmp_path, execute, 20 * 1024)
@@ -363,7 +393,7 @@ def test_cancel_running_job_interrupts_and_records_cancelled(tmp_path):
     holder = {}
 
     def execute(client, graph, cid, on_progress=None, on_prompt_id=None,
-                on_events=None):
+                on_events=None, on_output=None):
         if holder.get("ran"):
             return b"IMG"
         holder["ran"] = True
@@ -390,7 +420,7 @@ def test_cancel_before_prompt_id_interrupts_once_submitted(tmp_path):
     holder = {}
 
     def execute(client, graph, cid, on_progress=None, on_prompt_id=None,
-                on_events=None):
+                on_events=None, on_output=None):
         assert holder["sched"].cancel(holder["jid"]) == "cancelling"
         assert client.interrupted == []
         on_events(events)
@@ -423,7 +453,7 @@ def test_pause_finishes_current_and_keeps_pending_for_resume(tmp_path):
     holder = {}
 
     def execute(client, graph, cid, on_progress=None, on_prompt_id=None,
-                on_events=None):
+                on_events=None, on_output=None):
         if not holder.get("paused"):
             holder["paused"] = True
             holder["sched"].stop()
@@ -456,7 +486,7 @@ def test_cancel_all_interrupts_current_and_cancels_pending(tmp_path):
     holder = {}
 
     def execute(client, graph, cid, on_progress=None, on_prompt_id=None,
-                on_events=None):
+                on_events=None, on_output=None):
         on_events(events)
         on_prompt_id("pid-9")
         holder["sched"].cancel_all()

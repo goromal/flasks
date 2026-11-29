@@ -4,8 +4,11 @@ Both the single-job JobStore and the queue Scheduler call execute(); callbacks
 route progress and the prompt id to whichever store owns the job. RunLock keeps
 the two from driving ComfyUI's one GPU at the same time.
 """
+import os
 import threading
 import time
+
+import image_refs
 
 
 class RunnerError(Exception):
@@ -47,36 +50,44 @@ class RunLock:
         return True
 
 
-def fetch_image(client, prompt_id):
-    """First output image's bytes for a finished prompt, or None."""
+def fetch_image(client, prompt_id, on_output=None):
+    """First output image's bytes for a finished prompt, or None.
+
+    on_output receives the image's picker value (see image_refs) when ComfyUI
+    saved it to its output dir, so a caller can re-feed the file in place.
+    """
     entry = client.history(prompt_id).get(prompt_id)
     if not entry:
         return None
     for _node_id, out in entry.get("outputs", {}).items():
         for img in out.get("images", []):
-            return client.view(img["filename"], img.get("subfolder", ""),
-                               img.get("type", "output"))
+            kind = img.get("type", "output")
+            data = client.view(img["filename"], img.get("subfolder", ""), kind)
+            if on_output and kind == "output":
+                on_output(os.path.join(img.get("subfolder", ""), img["filename"])
+                          + image_refs.OUTPUT_SUFFIX)
+            return data
     return None
 
 
 def execute(client, graph, client_id, on_progress=None, on_prompt_id=None,
-            sleep=time.sleep, oom_retries=1, on_events=None):
+            sleep=time.sleep, oom_retries=1, on_events=None, on_output=None):
     """Submit graph, follow progress to completion, return the output image
     bytes. Raises RunnerError on execution error, interruption, or missing
     output. A CUDA OOM is retried up to oom_retries times before it is raised.
     on_events receives the event stream before submission so a canceller can
-    abort() a blocked recv."""
+    abort() a blocked recv. on_output: see fetch_image."""
     for attempt in range(oom_retries + 1):
         try:
             return _execute_once(client, graph, client_id, on_progress,
-                                 on_prompt_id, sleep, on_events)
+                                 on_prompt_id, sleep, on_events, on_output)
         except OutOfMemoryError:
             if attempt == oom_retries:
                 raise
 
 
 def _execute_once(client, graph, client_id, on_progress, on_prompt_id, sleep,
-                  on_events=None):
+                  on_events=None, on_output=None):
     client.free()
     events = client.connect_events(client_id)
     try:
@@ -106,7 +117,7 @@ def _execute_once(client, graph, client_id, on_progress, on_prompt_id, sleep,
                 break
         # ComfyUI emits completion slightly before /history is queryable; retry.
         for _ in range(20):
-            img = fetch_image(client, prompt_id)
+            img = fetch_image(client, prompt_id, on_output)
             if img is not None:
                 return img
             sleep(0.5)

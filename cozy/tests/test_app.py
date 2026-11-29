@@ -1500,3 +1500,18 @@ def test_uploaded_heic_crop_is_held_to_the_ceiling(tmp_path, monkeypatch):
     assert fit_info["to"][0] < 296
     # The tall aspect ratio of the selection survives the shrink.
     assert abs(fit_info["to"][0] / fit_info["to"][1] - 296 / 888) < 0.02
+
+
+def test_queue_status_drops_output_refs_whose_file_is_gone(queue_ctx):
+    # Use output is only offered while the result's file is still in the
+    # output dir; after a Flush removes it the ref must go too.
+    c, qs, sched, run_lock = queue_ctx
+    _login(c)
+    out_dir = qs.state_dir  # queue_ctx shares tmp_path as the output dir
+    for name in ("kept.png", "gone.png"):
+        qs.add_job({"workflow": "imggen"})
+        qs.pop_next()
+        qs.finish_current("success", output_ref=name + " [output]")
+    open(os.path.join(out_dir, "kept.png"), "wb").write(b"IMG")
+    refs = [j["output_ref"] for j in c.get("/cozy/api/queue/status").get_json()["results"]]
+    assert refs == ["kept.png [output]", None]
