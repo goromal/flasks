@@ -143,3 +143,154 @@ def test_edit_replacing_original_queues_and_leaves_deck(monkeypatch, tmp_path):
     module.edit_jobs.run_pending()
     assert Image.open(source).size == (5, 5)
 
+
+
+def _current(module, tmp_path, name):
+    Image.new('RGB', (10, 10), 'red').save(tmp_path / name)
+    module.stampserver.filedeck = name
+    module.stampserver.filelist = [(name, 'PNG')]
+
+
+def test_absolute_pick_restamps_whole_path(monkeypatch, tmp_path):
+    module = _server(monkeypatch, tmp_path)
+    _current(module, tmp_path, 'stamped.foo.stamped.bar.photo.png')
+
+    with module.app.test_request_context('/restamp/foo/bar', method='POST', data={
+        'action': 'restamp', 'text': ' cats / tabby ', 'path_mode': 'absolute',
+    }):
+        module._handle_restamp_post(['foo', 'bar'])
+        assert module.flask.get_flashed_messages() == []
+
+    assert (tmp_path / 'stamped.cats.stamped.tabby.photo.png').exists()
+    assert module.stampserver.filelist == []
+
+
+def test_slash_is_rejected_without_absolute_mode(monkeypatch, tmp_path):
+    module = _server(monkeypatch, tmp_path)
+    _current(module, tmp_path, 'stamped.foo.photo.png')
+
+    with module.app.test_request_context('/restamp/foo', method='POST', data={
+        'action': 'restamp', 'text': 'cats/tabby',
+    }):
+        module._handle_restamp_post(['foo'])
+        assert 'slash' in module.flask.get_flashed_messages()[0]
+
+    assert (tmp_path / 'stamped.foo.photo.png').exists()
+
+
+def test_absolute_substamp_is_refused(monkeypatch, tmp_path):
+    module = _server(monkeypatch, tmp_path)
+    _current(module, tmp_path, 'stamped.foo.photo.png')
+
+    with module.app.test_request_context('/restamp/foo', method='POST', data={
+        'action': 'substamp', 'text': 'cats/tabby', 'path_mode': 'absolute',
+    }):
+        module._handle_restamp_post(['foo'])
+        assert 'single name' in module.flask.get_flashed_messages()[0]
+
+    assert (tmp_path / 'stamped.foo.photo.png').exists()
+
+
+def test_absolute_restamp_all_moves_subtree_and_views(monkeypatch, tmp_path):
+    module = _server(monkeypatch, tmp_path)
+    _current(module, tmp_path, 'stamped.foo.a.png')
+    (tmp_path / 'stamped.foo.stamped.bar.b.png').write_bytes(b'x')
+    module.view_store.save(str(tmp_path), 'v', [['foo', 'bar']])
+
+    with module.app.test_request_context('/restamp/foo', method='POST', data={
+        'action': 'restamp', 'text': 'x/y', 'path_mode': 'absolute', 'apply_all': 'on',
+    }):
+        module._handle_restamp_post(['foo'])
+
+    assert (tmp_path / 'stamped.x.stamped.y.a.png').exists()
+    assert (tmp_path / 'stamped.x.stamped.y.stamped.bar.b.png').exists()
+    assert module.view_store.get(str(tmp_path), 'v') == [['x', 'y', 'bar']]
+
+
+def test_absolute_pick_on_root_page_stamps_full_path(monkeypatch, tmp_path):
+    module = _server(monkeypatch, tmp_path)
+    _current(module, tmp_path, 'photo.png')
+
+    with module.app.test_request_context('/', method='POST', data={'text': 'a/b', 'path_mode': 'absolute'}):
+        module._handle_stamp_post()
+
+    assert (tmp_path / 'stamped.a.stamped.b.photo.png').exists()
+
+
+def test_view_restamp_acts_on_files_own_stamp_and_ignores_apply_all(monkeypatch, tmp_path):
+    module = _server(monkeypatch, tmp_path)
+    _current(module, tmp_path, 'stamped.foo.stamped.bar.photo.png')
+    (tmp_path / 'stamped.foo.stamped.bar.other.png').write_bytes(b'x')
+
+    with module.app.test_request_context('/view/v', method='POST', data={
+        'action': 'restamp', 'text': 'baz', 'apply_all': 'on',
+    }):
+        module._handle_restamp_post(['foo', 'bar'], in_view=True)
+
+    assert (tmp_path / 'stamped.foo.stamped.baz.photo.png').exists()
+    assert (tmp_path / 'stamped.foo.stamped.bar.other.png').exists()
+
+
+def _client(module, monkeypatch):
+    # The package build copies the templates into templates/; tests render
+    # them straight from the source directory.
+    module.app.template_folder = os.path.join(os.path.dirname(__file__), '..')
+    module.app.config['WTF_CSRF_ENABLED'] = False
+    module.app.register_blueprint(module.bp)
+    module.login_manager.init_app(module.app)
+    monkeypatch.setattr(module.User, 'check_password', lambda self, password: True)
+    client = module.app.test_client()
+    client.post('/login', data={'username': 'test', 'password': 'x'})
+    return client
+
+
+def test_login_starts_with_an_empty_job_list(monkeypatch, tmp_path):
+    module = _server(monkeypatch, tmp_path)
+    _current(module, tmp_path, 'stamped.foo.photo.png')
+    module.edit_jobs.submit(str(tmp_path), 'stamped.foo.photo.png', ['foo'], json.loads(CROP_EDITS), True)
+    (tmp_path / 'other.png').write_bytes(b'x')
+    Image.new('RGB', (10, 10), 'red').save(tmp_path / 'other.png')
+    module.edit_jobs.submit(str(tmp_path), 'other.png', [], json.loads(CROP_EDITS), True)
+    module.edit_jobs.run_pending()
+    # One job finished and one still queued from the earlier session.
+    module.edit_jobs.submit(str(tmp_path), 'stamped.foo.photo.png', ['foo'], json.loads(CROP_EDITS), True)
+
+    client = _client(module, monkeypatch)
+
+    assert client.get('/api/jobs').get_json() == {'jobs': []}
+    assert [job['status'] for job in module.edit_jobs.snapshot()] == ['queued']
+
+
+def test_pages_render_picker_and_views(monkeypatch, tmp_path):
+    module = _server(monkeypatch, tmp_path)
+    for name in ('u.png', 'stamped.foo.a.png', 'stamped.foo.stamped.bar.b.png', 'stamped.baz.c.png'):
+        Image.new('RGB', (10, 10), 'red').save(tmp_path / name)
+    client = _client(module, monkeypatch)
+
+    page = client.get('/').get_data(as_text=True)
+    assert 'id="stampPicker"' in page and 'Restamp Views' in page and '"foo/bar"' in page
+
+    response = client.post('/views/save', data={'name': 'mix', 'paths': ['foo/bar', 'baz', 'bad.path']})
+    assert response.location.endswith('/view/mix')
+    assert module.view_store.get(str(tmp_path), 'mix') == [['foo', 'bar'], ['baz']]
+
+    page = client.get('/view/mix').get_data(as_text=True)
+    assert 'View: mix' in page and '2 file(s)' in page
+    assert 'name="file_stamp"' in page and 'id="apply_all"' not in page
+
+    assert 'id="stampPicker"' in client.get('/restamp/foo').get_data(as_text=True)
+
+    client.post('/views/delete', data={'original': 'mix', 'name': 'edited'})
+    assert module.view_store.all(str(tmp_path)) == {}
+    assert client.get('/view/mix').status_code == 302
+
+
+def test_view_post_for_a_file_outside_the_view_is_refused(monkeypatch, tmp_path):
+    module = _server(monkeypatch, tmp_path)
+    _current(module, tmp_path, 'stamped.foo.photo.png')
+    module.view_store.save(str(tmp_path), 'v', [['baz']])
+    client = _client(module, monkeypatch)
+
+    client.post('/view/v', data={'action': 'restamp', 'text': 'q', 'file_stamp': 'foo'})
+
+    assert (tmp_path / 'stamped.foo.photo.png').exists()

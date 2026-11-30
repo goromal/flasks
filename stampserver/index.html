@@ -627,6 +627,93 @@
         }
         .stamp-expand-all:hover { border-color: #4e73df; color: #4e73df; }
 
+        .stamp-picker { margin: -12px 0 16px; font-size: 0.95rem; }
+        .stamp-picker summary { cursor: pointer; width: fit-content; color: #4e73df; font-weight: 500; }
+        .picker-body { margin-top: 10px; padding: 12px; border: 2px solid #e9ecef; border-radius: 8px; }
+        .picker-modes { display: flex; gap: 6px; margin-bottom: 10px; }
+        .picker-modes button {
+            flex: 1;
+            border: 2px solid #ced4da;
+            background: #fff;
+            color: #495057;
+            border-radius: 8px;
+            padding: 8px;
+            font-family: inherit;
+            font-size: 0.9rem;
+            font-weight: 500;
+            cursor: pointer;
+        }
+        .picker-modes button[aria-pressed="true"] { border-color: #4e73df; background: #4e73df; color: #fff; }
+        .picker-hint { margin: 0 0 8px; color: #6c757d; font-size: 0.85rem; }
+        .picker-list { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow-y: auto; }
+        .picker-list li { border-bottom: 1px solid #e9ecef; }
+        .picker-list li:last-child { border-bottom: none; }
+        .picker-list button {
+            display: flex;
+            justify-content: space-between;
+            gap: 8px;
+            width: 100%;
+            border: none;
+            background: none;
+            padding: 9px 8px;
+            text-align: left;
+            font-family: inherit;
+            font-size: 0.95rem;
+            color: #4e73df;
+            cursor: pointer;
+            border-radius: 6px;
+            overflow-wrap: anywhere;
+        }
+        .picker-list button:hover { background: #f8f9fa; }
+        .picker-list .picker-count { flex: none; color: #6c757d; font-size: 0.85rem; }
+        .picker-empty { padding: 8px; color: #adb5bd; font-style: italic; }
+        .absolute-badge {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+            margin: -8px 0 16px;
+            padding: 8px 12px;
+            border-radius: 8px;
+            background: #eef2fd;
+            color: #2e59d9;
+            font-size: 0.9rem;
+        }
+        .absolute-badge[hidden] { display: none; }
+        .absolute-badge button {
+            border: none;
+            background: none;
+            color: #4e73df;
+            text-decoration: underline;
+            font-family: inherit;
+            font-size: 0.9rem;
+            cursor: pointer;
+            padding: 0;
+        }
+
+        .view-header p { margin: 0 0 8px; color: #495057; }
+        .view-header code { background: #f1f3f5; padding: 1px 6px; border-radius: 4px; }
+        .view-editor summary { cursor: pointer; width: fit-content; color: #4e73df; font-weight: 600; }
+        .view-editor form { box-shadow: none; padding: 0; margin: 14px 0 0; }
+        .view-editor input[type="text"] {
+            width: 100%;
+            padding: 10px 14px;
+            font-size: 1rem;
+            font-family: inherit;
+            border: 2px solid #ced4da;
+            border-radius: 8px;
+            margin-bottom: 10px;
+            box-sizing: border-box;
+        }
+        .view-paths { list-style: none; margin: 0 0 14px; padding: 0; max-height: 320px; overflow-y: auto; border: 2px solid #e9ecef; border-radius: 8px; }
+        .stamp-list .view-paths li { border-bottom: 1px solid #e9ecef; }
+        .view-paths label { display: flex; align-items: center; gap: 8px; padding: 8px 10px; cursor: pointer; overflow-wrap: anywhere; }
+        .view-paths input[type="checkbox"] { width: 18px; height: 18px; margin: 0; flex: none; }
+        .view-paths .picker-count { margin-left: auto; flex: none; color: #6c757d; font-size: 0.85rem; }
+        .view-paths .stale { color: #adb5bd; font-style: italic; }
+        .view-editor .btn-group .btn { flex: 1; }
+        .view-list-paths { display: block; color: #6c757d; font-size: 0.85rem; font-weight: 400; }
+
         .delete-stamp { border: 2px solid #f5c6cb; }
         .delete-stamp summary { cursor: pointer; color: #c0392b; font-weight: 600; }
         .delete-stamp form { box-shadow: none; padding: 0; margin: 16px 0 0; }
@@ -891,6 +978,37 @@
 </head>
 
 <body>
+    {% set deck = root.startswith('restamp/') or root.startswith('view/') %}
+    {% set in_view = root.startswith('view/') %}
+    {% macro view_editor(name, selected) %}
+            <details class="view-editor"{% if not name %} id="newViewEditor"{% endif %}>
+                <summary>{% if name %}Edit or delete this view{% else %}New view{% endif %}</summary>
+                <form action="{{ urlroot }}views/save" method="POST">
+                    {% if name %}<input type="hidden" name="original" value="{{ name }}">{% endif %}
+                    <input type="text" name="name" value="{{ name }}" placeholder="View name" required autocomplete="off" spellcheck="false">
+                    <input type="search" class="stamp-search" placeholder="Filter stamps…" autocomplete="off" spellcheck="false"
+                           oninput="filterViewPaths(this)">
+                    <ul class="view-paths">
+                        {% set known = stamp_paths | map(attribute='path') | list %}
+                        {% for p in selected if p not in known %}
+                        <li data-path="{{ p }}"><label><input type="checkbox" name="paths" value="{{ p }}" checked><span class="stale">{{ p }} (no files)</span></label></li>
+                        {% endfor %}
+                        {% for sp in stamp_paths %}
+                        <li data-path="{{ sp.path }}"><label style="padding-left: {{ 10 + sp.depth * 18 }}px;"><input type="checkbox" name="paths" value="{{ sp.path }}"{% if sp.path in selected %} checked{% endif %}><span>{{ sp.path }}</span><span class="picker-count">{{ sp.count }}</span></label></li>
+                        {% else %}
+                        <li class="picker-empty">No stamps yet.</li>
+                        {% endfor %}
+                    </ul>
+                    <div class="btn-group">
+                        <button type="submit" class="btn">{% if name %}Save view{% else %}Create view{% endif %}</button>
+                        {% if name %}
+                        <button type="submit" class="btn btn-danger" formaction="{{ urlroot }}views/delete" formnovalidate
+                                onclick="return confirm('Delete the view \u201c' + this.form.original.value + '\u201d? Its files are untouched.')">Delete view</button>
+                        {% endif %}
+                    </div>
+                </form>
+            </details>
+    {% endmacro %}
     <div class="loading-overlay" id="loadingOverlay">
         <div class="loading-spinner"></div>
         <div class="loading-message" id="loadingMessage">Processing...</div>
@@ -936,7 +1054,16 @@
         </div>
         {% endif %}
 
-        {% if root.startswith('restamp/') %}
+        {% if in_view %}
+        <div class="stamp-list view-header">
+            <h2>View: {{ view_name }}</h2>
+            <p>{{ view_count }} file(s) under {% for p in view_paths %}{% if not loop.first %}, {% endif %}<code>{{ p }}</code>{% endfor %} (sub-stamps included).</p>
+            {% if file_stamp is defined %}<p>This file is stamped <code>{{ file_stamp or '(empty)' }}</code>; actions apply to its own stamp.</p>{% endif %}
+            {{ view_editor(view_name, view_paths) }}
+        </div>
+        {% endif %}
+
+        {% if deck %}
         <div class="autoplay-bar">
             <label>
                 <input type="checkbox" id="autoplayToggle" onchange="toggleAutoplay(this.checked)">
@@ -1142,6 +1269,25 @@
 
         <form id="stampForm" action="{{ urlroot }}{{ root }}" method="POST">
             <textarea id="text" name="text" placeholder="Enter stamp text here..."></textarea>
+            <input type="hidden" id="pathMode" name="path_mode" value="relative">
+            {% if in_view %}<input type="hidden" name="file_stamp" value="{{ file_stamp }}">{% endif %}
+            <div id="absoluteBadge" class="absolute-badge" hidden>
+                <span>Absolute path: replaces the whole stamp path.</span>
+                <button type="button" onclick="setPathMode('relative')">Use relative</button>
+            </div>
+            <details class="stamp-picker" id="stampPicker">
+                <summary>Pick an existing stamp</summary>
+                <div class="picker-body">
+                    <div class="picker-modes">
+                        <button type="button" data-mode="relative" aria-pressed="true" onclick="setPickerMode('relative')">Relative</button>
+                        <button type="button" data-mode="absolute" aria-pressed="false" onclick="setPickerMode('absolute')">Absolute</button>
+                    </div>
+                    <p class="picker-hint" id="pickerHint"></p>
+                    <input type="search" id="pickerFilter" class="stamp-search" placeholder="Filter stamps…"
+                           autocomplete="off" spellcheck="false" oninput="renderPicker()">
+                    <ul id="pickerList" class="picker-list"></ul>
+                </div>
+            </details>
             <input type="hidden" id="editsInput" name="edits" value="">
             <div id="stagedEditsSummary" class="queued-edits" style="display:none;"></div>
             {% if ftype in ('PNG', 'JPG', 'WEBP', 'HEIC', 'MP4') %}
@@ -1150,12 +1296,14 @@
                 <label for="preserve_originals" style="margin:0; font-weight:500; color:#495057; cursor:pointer;">Keep original (save a separate copy)</label>
             </div>
             {% endif %}
-            {% if root.startswith('restamp/') %}
+            {% if deck %}
+            {% if not in_view %}
             <div style="display:flex; align-items:center; gap:10px; margin-bottom:12px;">
                 <input type="checkbox" id="apply_all" name="apply_all" style="width:auto; margin:0; cursor:pointer;">
                 <label for="apply_all" style="margin:0; font-weight:500; color:#495057; cursor:pointer;">Restamp every file under this stamp (sub-stamps included)</label>
             </div>
-            <p class="upload-hint">Restamp replaces &ldquo;{{ stamp_path[-1] }}&rdquo;; Add Sub-stamp files this item one level deeper. Leave the text empty to apply staged edits only, or duplicate with Keep original and no edits. Otherwise, an empty submit skips this file.</p>
+            {% endif %}
+            <p class="upload-hint">Restamp replaces &ldquo;{{ stamp_path[-1] }}&rdquo; (or, with an absolute pick, the whole stamp path); Add Sub-stamp files this item one level deeper. Leave the text empty to apply staged edits only, or duplicate with Keep original and no edits. Otherwise, an empty submit skips this file.</p>
             <div class="btn-group">
                 <button type="submit" class="btn" name="action" value="restamp">Apply / Restamp</button>
                 {% if '' not in stamp_path %}
@@ -1251,6 +1399,25 @@
             <p style="margin: 15px 12px 0; color: #495057; font-size: 0.95rem; font-weight: 600; border-top: 2px solid #e9ecef; padding-top: 12px;">Total stamped: {{ stamps | sum(attribute='count') }}</p>
             {% endif %}
         </div>
+
+        {% if root == "" %}
+        <div class="stamp-list">
+            <h2>Restamp Views</h2>
+            <ul>
+                {% for v in views %}
+                <li>
+                    <a href="{{ v.url }}">
+                        <span>{{ v.name }}<span class="view-list-paths">{{ v.paths | join(', ') }}</span></span>
+                        <span class="stamp-count">{{ v.count }}</span>
+                    </a>
+                </li>
+                {% else %}
+                <li><span style="display:block; padding:8px 12px; color:#adb5bd;"><em>No views yet. A view combines several stamps (at any level) into one restamp deck.</em></span></li>
+                {% endfor %}
+            </ul>
+            <div style="margin-top: 12px;">{{ view_editor('', []) }}</div>
+        </div>
+        {% endif %}
 
         {% if root == "zzz" %}
         <div class="stampables-config">
@@ -1551,6 +1718,91 @@
             });
         })();
 
+        // ===== STAMP PICKER =====
+        // Fills the stamp text from an existing stamp. Relative picks a stamp at
+        // this file's own level (a single segment, like typing it); absolute picks
+        // any stamp path and replaces the file's whole stamp path, which the hidden
+        // path_mode field tells the server.
+
+        const PICKER_RELATIVE = {{ (picker_relative or []) | tojson }};
+        const PICKER_ABSOLUTE = {{ (stamp_paths or []) | tojson }};
+        const PICKER_LEVEL = {{ (picker_level or '') | tojson }};
+        let _pickerMode = 'relative';
+
+        function setPathMode(mode) {
+            const input = document.getElementById('pathMode');
+            if (!input) return;
+            input.value = mode;
+            document.getElementById('absoluteBadge').hidden = mode !== 'absolute';
+        }
+
+        function setPickerMode(mode) {
+            _pickerMode = mode;
+            document.querySelectorAll('.picker-modes button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+            renderPicker();
+        }
+
+        function renderPicker() {
+            const list = document.getElementById('pickerList');
+            if (!list) return;
+            const relative = _pickerMode === 'relative';
+            document.getElementById('pickerHint').textContent = relative
+                ? (PICKER_LEVEL ? `Stamps under “${PICKER_LEVEL}”, this file's level.` : 'Top-level stamps.')
+                : 'Any stamp path; replaces the whole stamp path.';
+            const items = relative
+                ? PICKER_RELATIVE.map(r => ({ value: r.name, label: r.name, count: r.count, depth: 0 }))
+                : PICKER_ABSOLUTE.map(a => ({ value: a.path, label: a.path, count: a.count, depth: a.depth }));
+            const q = document.getElementById('pickerFilter').value.trim().toLowerCase();
+            let shown = items;
+            if (q) {
+                shown = items.map((it, i) => ({ it, i, score: fuzzyScore(q, it.label.toLowerCase()) }))
+                    .filter(r => r.score >= 0)
+                    .sort((a, b) => b.score - a.score || a.i - b.i)
+                    .map(r => r.it);
+            }
+            if (!shown.length) {
+                const li = document.createElement('li');
+                li.className = 'picker-empty';
+                li.textContent = items.length ? 'No matches.' : 'No stamps here yet.';
+                list.replaceChildren(li);
+                return;
+            }
+            list.replaceChildren(...shown.map(it => {
+                const li = document.createElement('li');
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                if (!q) btn.style.paddingLeft = (8 + it.depth * 18) + 'px';
+                const label = document.createElement('span');
+                label.textContent = it.label;
+                const count = document.createElement('span');
+                count.className = 'picker-count';
+                count.textContent = it.count;
+                btn.append(label, count);
+                btn.addEventListener('click', () => {
+                    document.getElementById('text').value = it.value;
+                    setPathMode(relative ? 'relative' : 'absolute');
+                    document.getElementById('stampPicker').open = false;
+                });
+                li.append(btn);
+                return li;
+            }));
+        }
+
+        (function initPicker() {
+            const ta = document.getElementById('text');
+            if (!ta || !document.getElementById('pickerList')) return;
+            // Clearing the text drops back to a plain relative stamp.
+            ta.addEventListener('input', () => { if (!ta.value.trim()) setPathMode('relative'); });
+            renderPicker();
+        })();
+
+        function filterViewPaths(input) {
+            const q = input.value.trim().toLowerCase();
+            input.form.querySelectorAll('.view-paths li[data-path]').forEach(li => {
+                li.style.display = !q || fuzzyScore(q, li.dataset.path.toLowerCase()) >= 0 ? '' : 'none';
+            });
+        }
+
         // ===== STAMP INPUT VALIDATION =====
         // A stamp becomes the middle '.'-delimited field of the filename and must
         // be a single path segment, so a literal '.' or '/' corrupts the naming
@@ -1565,9 +1817,15 @@
                 const ta = document.getElementById('text');
                 if (!ta) return;
                 const val = ta.value.trim();
-                if (val.indexOf('.') !== -1 || val.indexOf('/') !== -1) {
+                const absolute = document.getElementById('pathMode').value === 'absolute';
+                if (absolute && val && e.submitter && e.submitter.value === 'substamp') {
                     e.preventDefault();
-                    showStatus("Stamp names may not contain '.' or '/'.", true);
+                    showStatus('Add Sub-stamp takes a single name, not an absolute stamp path.', true);
+                    return;
+                }
+                if (val.indexOf('.') !== -1 || (!absolute && val.indexOf('/') !== -1)) {
+                    e.preventDefault();
+                    showStatus(absolute ? "Stamp names may not contain '.'." : "Stamp names may not contain '.' or '/'.", true);
                     return;
                 }
                 const edits = collectEdits();
@@ -2362,7 +2620,7 @@
         initQueuedPreview();
         // ===== RESTAMP AUTO-PLAY =====
 
-        {% if root.startswith('restamp/') %}
+        {% if deck %}
         // When enabled, walk through the deck hands-free: videos play to the end,
         // images linger for 10s, then the current file is skipped (empty-text form
         // submit → server drops it from the deck and serves the next). The flag is

@@ -4,6 +4,7 @@ import json
 import sys
 import argparse
 import threading
+import time
 import flask
 import flask_login
 import flask_wtf
@@ -24,8 +25,8 @@ from fileops import (
     files_under_path,
     files_at_path,
     join_stamp_path,
+    move_subtree,
     parse_stamped,
-    rename_subtree,
     rename_to_path,
     replace_segment,
     split_stamp_path,
@@ -33,9 +34,11 @@ from fileops import (
     substamp_counts,
     unique_suffixed_name,
     validate_stamp_name,
+    validate_stamp_path,
 )
 from mediaops import edit_and_stamp
 from jobs import EditJobs
+from views import ViewStore, view_files
 
 # Video containers the server can surface and edit. MOV (QuickTime) is treated
 # like MP4 -- ffmpeg/OpenCV handle either container, and it plays natively in
@@ -72,7 +75,7 @@ parser.add_argument("--port", action="store", type=int, default=5000, help="Port
 parser.add_argument("--subdomain", action="store", type=str, default="/", help="Subdomain for a reverse proxy")
 parser.add_argument("--data-dir", action="store", type=str, default="", help="Directory containing the stampable elements")
 parser.add_argument("--secrets-file", action="store", type=str, required=True, help="Path to JSON file with username, secret_key and password_hash")
-parser.add_argument("--state-dir", action="store", type=str, default=os.path.join(os.path.expanduser("~"), ".local", "state", "stampserver"), help="Directory for the persistent edit job queue")
+parser.add_argument("--state-dir", action="store", type=str, default=os.path.join(os.path.expanduser("~"), ".local", "state", "stampserver"), help="Directory for the persistent edit job queue and saved views")
 args = parser.parse_args()
 
 
@@ -149,6 +152,7 @@ DEFAULT_TARGET = os.path.realpath(RES_DIR)
 # finishing job never races a request for a file name.
 FS_LOCK = threading.RLock()
 edit_jobs = EditJobs(os.path.join(args.state_dir, "jobs.json"), FS_LOCK)
+view_store = ViewStore(os.path.join(args.state_dir, "views.json"))
 
 
 def current_datadir():
@@ -220,6 +224,24 @@ class StampServer:
         if len(self.filelist) == 0:
             return (False, f"No files left stamped exactly '{join_stamp_path(path)}' (see sub-stamps below).")
         return (True, "")
+
+    def load_view(self, name, paths):
+        """Deck of every file at or under any of a saved view's stamp paths."""
+        if not os.path.isdir(RES_DIR):
+            return (False, f"Data directory non-existent or broken: {RES_DIR}")
+        task = ("view", name, tuple(tuple(path) for path in paths))
+        if self.task_type != task:
+            self.reset()
+            self.task_type = task
+        if len(self.filelist) == 0:
+            for file in view_files(os.listdir(RES_DIR), paths):
+                ftype = media_type(file)
+                if ftype:
+                    self.filelist.append((file.strip(), ftype))
+            shuffle(self.filelist)
+        if len(self.filelist) == 0:
+            return (False, f"No files left in view '{name}'.")
+        return (True, "")
     
     def getfile(self):
         for file, ftype in self.filelist:
@@ -236,10 +258,10 @@ class StampServer:
         listing = os.listdir(RES_DIR) if os.path.isdir(RES_DIR) else []
         return with_urls(stamp_tree(listing))
 
-    def stamp(self, stamp, copy=False):
+    def stamp(self, path, copy=False):
         if not self.filedeck:
             raise ValueError("The deck was reloaded; please try again.")
-        rename_to_path(RES_DIR, self.filedeck, [stamp], copy=copy)
+        rename_to_path(RES_DIR, self.filedeck, path, copy=copy)
         if not copy:
             self._drop_current()
 
@@ -257,15 +279,15 @@ class StampServer:
     def skip(self):
         self._drop_current()
 
-    def replace_stamp(self, path, segment, copy=False):
+    def move_current(self, path, target_path):
         self._require_current_at(path)
-        rename_to_path(RES_DIR, self.filedeck, replace_segment(path, len(path) - 1, segment), copy=copy)
-        if not copy:
-            self._drop_current()
+        rename_to_path(RES_DIR, self.filedeck, target_path)
+        self._drop_current()
 
-    def replace_stamp_all(self, path, segment, copy=False):
-        """Rename the whole subtree under `path`. Returns skipped filenames."""
-        if segment == path[-1]:
+    def move_all(self, path, new_path, copy=False):
+        """Re-root the whole subtree under `path` at `new_path`. Returns
+        skipped filenames."""
+        if new_path == path:
             return []
         if copy:
             skipped = []
@@ -273,13 +295,13 @@ class StampServer:
                 file_path, _ = parse_stamped(filename)
                 if file_path[:len(path)] != path or not os.path.isfile(os.path.join(RES_DIR, filename)):
                     continue
-                target_path = replace_segment(file_path, len(path) - 1, segment)
                 try:
-                    edit_and_stamp(RES_DIR, filename, target_path, [], True)
+                    edit_and_stamp(RES_DIR, filename, new_path + file_path[len(path):], [], True)
                 except (FileExistsError, FileNotFoundError):
                     skipped.append(filename)
             return skipped
-        _, skipped = rename_subtree(RES_DIR, os.listdir(RES_DIR), path, segment, copy=copy)
+        _, skipped = move_subtree(RES_DIR, os.listdir(RES_DIR), path, new_path)
+        view_store.move_prefix(RES_DIR, path, new_path, keep_old=bool(skipped))
         self.filelist = []
         return skipped
 
@@ -362,6 +384,10 @@ def login():
             return flask.redirect(flask.url_for(url_for_prefix + "login"))
         flask_login.login_user(user, remember=False)
         flask.session.permanent = True
+        # A new session starts with an empty job list: finished jobs are
+        # purged, and jobs still running from an earlier session stay hidden.
+        edit_jobs.clear_finished()
+        flask.session["jobs_since"] = time.time()
         return flask.render_template(
             "index.html",
             urlroot=urlroot,
@@ -394,10 +420,41 @@ def index():
             _handle_stamp_post()
     res, msg = stampserver.load()
     stamps = stampserver.getstamps()
+    listing = _listing()
+    page = dict(root="", stamps=stamps, views=views_index(listing), **picker_context(listing, []))
     if not res:
-        return flask.render_template("index.html", urlroot=urlroot, err=True, msg=msg, file="", ftype="", root="", nleft="?", datadir=current_datadir(), stamps=stamps)
+        return _render(err=True, msg=msg, file="", ftype="", nleft="?", **page)
     file, ftype, numleft = stampserver.getfile()
-    return flask.render_template("index.html", urlroot=urlroot, err=False, msg="", file=file_url(file, ftype), filepath=file_path(file), ftype=ftype, root="", nleft=str(numleft), datadir=current_datadir(), stamps=stamps)
+    return _render(err=False, msg="", file=file_url(file, ftype), filepath=file_path(file), ftype=ftype, nleft=str(numleft), **page)
+
+def _listing():
+    return os.listdir(RES_DIR) if os.path.isdir(RES_DIR) else []
+
+def _render(**context):
+    return flask.render_template("index.html", urlroot=urlroot, datadir=current_datadir(), **context)
+
+def picker_context(listing, path):
+    """Choices for the stamp picker under the stamp text field, for a file
+    stamped `path`: the stamps it could be restamped to at its own level
+    (relative), and every stamp path in the index (absolute)."""
+    level, current = path[:-1], path[-1:]
+    relative = [] if "" in level else [
+        dict(name=child, count=count)
+        for child, count in substamp_counts(listing, level).items()
+        if child and [child] != current
+    ]
+    return dict(picker_relative=relative, picker_level=join_stamp_path(level), stamp_paths=stamp_paths(listing))
+
+def stamp_paths(listing):
+    """Every navigable stamp path in depth-first index order, for the
+    absolute stamp picker and the view editor."""
+    def flatten(nodes):
+        for node in nodes:
+            if "" in node["path"]:
+                continue
+            yield dict(path=join_stamp_path(node["path"]), count=node["count"], depth=len(node["path"]) - 1)
+            yield from flatten(node["children"])
+    return list(flatten(stamp_tree(listing)))
 
 def _handle_stamp_post():
     text = flask.request.form["text"]
@@ -406,14 +463,14 @@ def _handle_stamp_post():
         result = None
         valid = True
         if text.strip():
-            ok, result = validate_stamp_name(text)
+            ok, result = _form_stamp(flask.request.form)
             if not ok:
                 flask.flash(result)
                 valid = False
         copy = flask.request.form.get('preserve_originals') == 'on'
         if valid and (result or edits or copy):
             if edits:
-                stampserver.edit_current([], [result] if result else [], edits, copy=copy, advance=bool(result))
+                stampserver.edit_current([], result or [], edits, copy=copy, advance=bool(result))
             elif result:
                 stampserver.stamp(result, copy=copy)
             elif copy:
@@ -445,6 +502,21 @@ def _identity_conflict_message(e):
             "Nothing was renamed.")
 
 
+def _form_absolute(form):
+    return form.get("path_mode") == "absolute"
+
+
+def _form_stamp(form):
+    """The stamp text as ``(True, path)`` -- one segment normally, or the
+    whole '/'-joined path when the stamp picker chose an absolute path -- or
+    ``(False, message)``."""
+    text = form.get("text", "")
+    if _form_absolute(form):
+        return validate_stamp_path(text)
+    ok, result = validate_stamp_name(text)
+    return (ok, [result] if ok else result)
+
+
 def _form_edits(form):
     try:
         edits = json.loads(form.get('edits') or '[]')
@@ -455,12 +527,15 @@ def _form_edits(form):
     return edits
 
 
-def _handle_restamp_post(path):
+def _handle_restamp_post(path, in_view=False):
+    """Apply the stamp form to the current file, stamped `path`. In a view
+    `path` is the current file's own stamp and there's no restamp-all."""
     form = flask.request.form
     # Auto-play submits the form without a button, so no action means restamp.
     action = form.get("action", "restamp")
     text = form.get("text", "")
     copy = form.get("preserve_originals") == "on"
+    apply_all = form.get("apply_all") == "on" and not in_view
     try:
         if action == "unsubstamp":
             if len(path) > 1:
@@ -468,46 +543,53 @@ def _handle_restamp_post(path):
             return
         edits = _form_edits(form)
         if text.strip() == "" and not edits:
-            if form.get("action") == "restamp" and copy and form.get("apply_all") != "on":
+            if form.get("action") == "restamp" and copy and not apply_all:
                 stampserver.edit_current(path, path, [], copy=True)
                 return
             stampserver.skip()
             return
         if text.strip():
-            ok, segment = validate_stamp_name(text)
+            ok, stamp = _form_stamp(form)
             if not ok:
-                flask.flash(segment)
+                flask.flash(stamp)
                 return
         else:
-            segment = None
+            stamp = None
+        if action == "substamp" and stamp and _form_absolute(form):
+            flask.flash("Add Sub-stamp takes a single name, not an absolute stamp path.")
+            return
+        # Restamp replaces the last segment, or the whole path when the stamp
+        # picker chose an absolute one.
+        if stamp is None:
+            target_path = path
+        elif _form_absolute(form):
+            target_path = stamp
+        else:
+            target_path = replace_segment(path, len(path) - 1, stamp[0])
         if edits:
-            if form.get("apply_all") == "on":
+            if apply_all:
                 flask.flash("Apply edits to the current file, or restamp all files without edits.")
                 return
             if action == "substamp":
-                if segment is None or "" in path:
+                if stamp is None or "" in path:
                     flask.flash("A sub-stamp name is required to add a sub-stamp.")
                     return
-                target_path = path + [segment]
-            else:
-                target_path = replace_segment(path, len(path) - 1, segment) if segment else path
-            stampserver.edit_current(path, target_path, edits, copy=copy, advance=bool(segment))
+                target_path = path + stamp
+            stampserver.edit_current(path, target_path, edits, copy=copy, advance=bool(stamp))
             return
         if action == "substamp":
             if "" in path:
                 flask.flash("Sub-stamps aren't supported under the (empty) stamp; restamp it first.")
                 return
-            stampserver.substamp(path, segment)
-        elif form.get("apply_all") == "on":
-            skipped = stampserver.replace_stamp_all(path, segment, copy=copy)
+            stampserver.substamp(path, stamp[0])
+        elif apply_all:
+            skipped = stampserver.move_all(path, target_path, copy=copy)
             if skipped:
                 flask.flash("Skipped (name already taken under the target stamp): " + ", ".join(skipped))
+        elif copy:
+            stampserver.edit_current(path, target_path, [], copy=True)
         else:
-            if copy:
-                target_path = replace_segment(path, len(path) - 1, segment)
-                stampserver.edit_current(path, target_path, [], copy=True)
-            else:
-                stampserver.replace_stamp(path, segment)
+            stampserver.move_current(path, target_path)
     except IdentityConflictError as e:
         flask.flash(_identity_conflict_message(e))
     except FileExistsError as e:
@@ -535,7 +617,7 @@ def stamped(stamp=""):
             _handle_restamp_post(path)
     res, msg = stampserver.load_stamped(path)
     root = restamp_url(path)[len(urlroot):]
-    listing = os.listdir(RES_DIR) if os.path.isdir(RES_DIR) else []
+    listing = _listing()
     # The legacy empty stamp isn't a navigable path segment, so it has no
     # child sub-stamps to list.
     substamps = [] if "" in path else [
@@ -549,14 +631,91 @@ def stamped(stamp=""):
         delete_url=urlroot + "delete-stamp/" + _quoted_path(path),
         crumbs=[(segment or "(empty)", restamp_url(path[:i + 1])) for i, segment in enumerate(path)],
         substamps=substamps,
+        **picker_context(listing, path),
     )
     if not res:
-        return flask.render_template("index.html", urlroot=urlroot, err=True, msg=msg, file="", ftype="", root=root, nleft="?", datadir=current_datadir(), stamps=[], **tree)
+        return _render(err=True, msg=msg, file="", ftype="", root=root, nleft="?", stamps=[], **tree)
     got = stampserver.getfile()
     if got is None:
-        return flask.render_template("index.html", urlroot=urlroot, err=True, msg="The deck was reloaded; please try again.", file="", ftype="", root=root, nleft="?", datadir=current_datadir(), stamps=[], **tree)
+        return _render(err=True, msg="The deck was reloaded; please try again.", file="", ftype="", root=root, nleft="?", stamps=[], **tree)
     file, ftype, numleft = got
-    return flask.render_template("index.html", urlroot=urlroot, err=False, msg="", file=file_url(file, ftype), filepath=file_path(file), ftype=ftype, root=root, nleft=str(numleft), datadir=current_datadir(), stamps=[], **tree)
+    return _render(err=False, msg="", file=file_url(file, ftype), filepath=file_path(file), ftype=ftype, root=root, nleft=str(numleft), stamps=[], **tree)
+
+
+def view_url(name):
+    return urlroot + "view/" + quote(name, safe="")
+
+
+def views_index(listing):
+    """Saved views for the index page, with their current file counts."""
+    return [
+        dict(name=name, url=view_url(name), count=len(view_files(listing, paths)),
+             paths=[join_stamp_path(p) for p in paths])
+        for name, paths in view_store.all(RES_DIR).items()
+    ]
+
+
+@bp.route("/view/<name>", methods=["GET", "POST"])
+@flask_login.login_required
+def view(name):
+    """A restamp deck combining every file at or under a saved view's stamp
+    paths. Actions apply to each file's own stamp path."""
+    paths = view_store.get(RES_DIR, name)
+    if paths is None:
+        flask.flash(f"No view named \u201c{name}\u201d.")
+        return flask.redirect(urlroot)
+    if flask.request.method == "POST":
+        file_stamp = split_stamp_path(flask.request.form.get("file_stamp", ""))
+        with FS_LOCK:
+            if any(file_stamp[:len(p)] == p for p in paths):
+                _handle_restamp_post(file_stamp, in_view=True)
+            else:
+                stampserver.reset()
+                flask.flash("The deck was reloaded; please try again.")
+    res, msg = stampserver.load_view(name, paths)
+    listing = _listing()
+    page = dict(
+        root=view_url(name)[len(urlroot):], stamps=[],
+        view_name=name, view_paths=[join_stamp_path(p) for p in paths],
+        view_count=len(view_files(listing, paths)),
+    )
+    got = stampserver.getfile() if res else None
+    if got is None:
+        return _render(err=True, msg=msg if not res else "The deck was reloaded; please try again.",
+                       file="", ftype="", nleft="?", stamp_paths=stamp_paths(listing), **page)
+    file, ftype, numleft = got
+    file_stamp = parse_stamped(file)[0]
+    return _render(err=False, msg="", file=file_url(file, ftype), filepath=file_path(file), ftype=ftype,
+                   nleft=str(numleft), stamp_path=file_stamp, file_stamp=join_stamp_path(file_stamp),
+                   **picker_context(listing, file_stamp), **page)
+
+
+@bp.route("/views/save", methods=["POST"])
+@flask_login.login_required
+def save_view():
+    """Create a view, or update the one named in `original`."""
+    form = flask.request.form
+    original = form.get("original") or None
+    paths = []
+    for text in form.getlist("paths"):
+        ok, path = validate_stamp_path(text)
+        if ok:
+            paths.append(path)
+    try:
+        name = view_store.save(RES_DIR, form.get("name", ""), paths, original=original)
+    except ValueError as e:
+        flask.flash(str(e))
+        return flask.redirect(view_url(original) if original else urlroot)
+    return flask.redirect(view_url(name))
+
+
+@bp.route("/views/delete", methods=["POST"])
+@flask_login.login_required
+def delete_view():
+    name = flask.request.form.get("original", "")
+    view_store.delete(RES_DIR, name)
+    flask.flash(f"Deleted view \u201c{name}\u201d; its files are untouched.")
+    return flask.redirect(urlroot)
 
 @bp.route("/delete-stamp/", methods=["POST"])
 @bp.route("/delete-stamp/<path:stamp>", methods=["POST"])
@@ -793,13 +952,16 @@ def save_screenshot_api():
 @bp.route("/api/jobs", methods=["GET"])
 @flask_login.login_required
 def list_jobs():
-    return flask.jsonify({'jobs': edit_jobs.snapshot()})
+    return flask.jsonify({'jobs': edit_jobs.snapshot(_jobs_since())})
 
 @bp.route("/api/jobs/clear", methods=["POST"])
 @flask_login.login_required
 def clear_jobs():
     edit_jobs.clear_finished()
-    return flask.jsonify({'jobs': edit_jobs.snapshot()})
+    return flask.jsonify({'jobs': edit_jobs.snapshot(_jobs_since())})
+
+def _jobs_since():
+    return flask.session.get("jobs_since", 0)
 
 @app.before_request
 def refresh_session():

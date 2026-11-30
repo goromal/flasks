@@ -94,8 +94,8 @@ class EditJobs:
             self._wake.notify()
             return dict(job)
 
-    def snapshot(self):
-        """Jobs for the UI, newest first."""
+    def snapshot(self, since=0):
+        """Jobs for the UI submitted at or after `since`, newest first."""
         with self.lock:
             return [{
                 "id": job["id"],
@@ -107,7 +107,7 @@ class EditJobs:
                 "error": job["error"],
                 "created": job["created"],
                 "finished": job["finished"],
-            } for job in reversed(self._jobs)]
+            } for job in reversed(self._jobs) if job["created"] >= since]
 
     def clear_finished(self):
         with self.lock:
