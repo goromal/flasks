@@ -15,7 +15,7 @@ from fileops import (
     identity_key,
     join_stamp_path,
     parse_stamped,
-    rename_subtree,
+    move_subtree,
     rename_to_path,
     replace_segment,
     split_stamp_path,
@@ -130,11 +130,11 @@ def test_rename_to_path_refuses_to_overwrite(tmp_path):
     assert os.path.exists(os.path.join(d, "stamped.a.x.png"))
 
 
-def test_rename_subtree_moves_whole_subtree(tmp_path):
+def test_move_subtree_moves_whole_subtree(tmp_path):
     d = str(tmp_path)
     for name in LISTING:
         _touch(d, name)
-    renamed, skipped = rename_subtree(d, os.listdir(d), ["a", "d"], "dogs")
+    renamed, skipped = move_subtree(d, os.listdir(d), ["a", "d"], ["a", "dogs"])
     assert skipped == []
     assert sorted(renamed) == [
         "stamped.a.stamped.dogs.stamped.p.v.png",
@@ -145,32 +145,32 @@ def test_rename_subtree_moves_whole_subtree(tmp_path):
     assert "stamped.a.stamped.c.w.png" in os.listdir(d)
 
 
-def test_rename_subtree_root_rename(tmp_path):
+def test_move_subtree_root_rename(tmp_path):
     d = str(tmp_path)
     for name in LISTING:
         _touch(d, name)
-    renamed, skipped = rename_subtree(d, os.listdir(d), ["a"], "animals")
+    renamed, skipped = move_subtree(d, os.listdir(d), ["a"], ["animals"])
     assert skipped == [] and len(renamed) == 5
     assert not [n for n in os.listdir(d) if n.startswith("stamped.a.")]
 
 
-def test_rename_subtree_skips_collisions(tmp_path):
+def test_move_subtree_skips_collisions(tmp_path):
     d = str(tmp_path)
     _touch(d, "stamped.a.x.png")
     _touch(d, "stamped.a.y.png")
     _touch(d, "stamped.b.x.png")
-    renamed, skipped = rename_subtree(d, os.listdir(d), ["a"], "b")
+    renamed, skipped = move_subtree(d, os.listdir(d), ["a"], ["b"])
     assert renamed == ["stamped.b.y.png"]
     assert skipped == ["stamped.a.x.png"]
 
 
-def test_rename_subtree_requires_nonempty_path(tmp_path):
+def test_move_subtree_requires_nonempty_path(tmp_path):
     d = str(tmp_path)
     for name in LISTING:
         _touch(d, name)
     before = sorted(os.listdir(d))
     with pytest.raises(ValueError):
-        rename_subtree(d, os.listdir(d), [], "z")
+        move_subtree(d, os.listdir(d), [], ["z"])
     assert sorted(os.listdir(d)) == before
 
 
@@ -184,23 +184,23 @@ def test_rename_to_path_rejects_invalid_segment(tmp_path):
     assert os.listdir(d) == ["stamped.a.x.png"]
 
 
-def test_rename_subtree_rejects_invalid_segment(tmp_path):
+def test_move_subtree_rejects_invalid_segment(tmp_path):
     d = str(tmp_path)
     for name in LISTING:
         _touch(d, name)
     before = sorted(os.listdir(d))
     with pytest.raises(ValueError):
-        rename_subtree(d, os.listdir(d), ["a"], "b.c")
+        move_subtree(d, os.listdir(d), ["a"], ["b.c"])
     assert sorted(os.listdir(d)) == before
 
 
-def test_rename_subtree_ignores_missing_and_non_regular_files(tmp_path):
+def test_move_subtree_ignores_missing_and_non_regular_files(tmp_path):
     d = str(tmp_path)
     _touch(d, "stamped.a.x.png")
     _touch(d, "stamped.a.y.png")
     os.mkdir(os.path.join(d, "stamped.a.sub"))
     listing = os.listdir(d) + ["stamped.a.ghost.png"]
-    renamed, skipped = rename_subtree(d, listing, ["a"], "z")
+    renamed, skipped = move_subtree(d, listing, ["a"], ["z"])
     assert sorted(renamed) == ["stamped.z.x.png", "stamped.z.y.png"]
     assert skipped == []
     assert "stamped.a.sub" in os.listdir(d)
@@ -209,12 +209,12 @@ def test_rename_subtree_ignores_missing_and_non_regular_files(tmp_path):
     assert "stamped.z.ghost.png" not in os.listdir(d)
 
 
-def test_rename_subtree_noop_when_segment_unchanged(tmp_path):
+def test_move_subtree_noop_when_segment_unchanged(tmp_path):
     d = str(tmp_path)
     for name in LISTING:
         _touch(d, name)
     before = sorted(os.listdir(d))
-    renamed, skipped = rename_subtree(d, os.listdir(d), ["a"], "a")
+    renamed, skipped = move_subtree(d, os.listdir(d), ["a"], ["a"])
     assert (renamed, skipped) == ([], [])
     assert sorted(os.listdir(d)) == before
 
@@ -275,14 +275,45 @@ def test_rename_to_path_refuses_copy_within_same_root(tmp_path):
     assert sorted(os.listdir(d)) == before
 
 
-def test_rename_subtree_skips_identity_conflicts(tmp_path):
+def test_move_subtree_skips_identity_conflicts(tmp_path):
     d = str(tmp_path)
     _touch(d, "stamped.a.x.png")
     _touch(d, "stamped.a.y.png")
     _touch(d, "stamped.b.stamped.c.x.png")
-    renamed, skipped = rename_subtree(d, os.listdir(d), ["a"], "b")
+    renamed, skipped = move_subtree(d, os.listdir(d), ["a"], ["b"])
     assert renamed == ["stamped.b.y.png"]
     assert skipped == ["stamped.a.x.png"]
+
+
+def test_move_subtree_reroots_under_a_different_path(tmp_path):
+    d = str(tmp_path)
+    for name in LISTING:
+        _touch(d, name)
+    renamed, skipped = move_subtree(d, os.listdir(d), ["a", "d"], ["x", "y"])
+    assert skipped == []
+    assert sorted(renamed) == [
+        "stamped.x.stamped.y.stamped.p.v.png",
+        "stamped.x.stamped.y.y.png",
+        "stamped.x.stamped.y.z.png",
+    ]
+    assert "stamped.a.x.png" in os.listdir(d)
+
+
+def test_move_subtree_into_its_own_descendant(tmp_path):
+    d = str(tmp_path)
+    _touch(d, "stamped.a.x.png")
+    _touch(d, "stamped.a.stamped.b.y.png")
+    renamed, skipped = move_subtree(d, os.listdir(d), ["a"], ["a", "b"])
+    assert skipped == []
+    assert sorted(renamed) == ["stamped.a.stamped.b.stamped.b.y.png", "stamped.a.stamped.b.x.png"]
+
+
+def test_move_subtree_requires_nonempty_target(tmp_path):
+    d = str(tmp_path)
+    _touch(d, "stamped.a.x.png")
+    with pytest.raises(ValueError):
+        move_subtree(d, os.listdir(d), ["a"], [])
+    assert os.listdir(d) == ["stamped.a.x.png"]
 
 
 def test_rename_to_path_keeps_passed_index_current(tmp_path):
@@ -293,7 +324,7 @@ def test_rename_to_path_keeps_passed_index_current(tmp_path):
     assert index["stamped.a.x.png"] == {"stamped.a.stamped.d.x.png"}
 
 
-def test_rename_subtree_copy_keeps_originals(tmp_path):
+def test_move_subtree_copy_keeps_originals(tmp_path):
     # Copying while keeping the same root stamp always self-conflicts on
     # identity_key (root + base is unchanged), so a copy is only identity-safe
     # at root depth -- which is also the only depth the app offers it at.
@@ -301,7 +332,7 @@ def test_rename_subtree_copy_keeps_originals(tmp_path):
     for name in LISTING:
         _touch(d, name)
     before = sorted(os.listdir(d))
-    renamed, skipped = rename_subtree(d, os.listdir(d), ["a"], "animals", copy=True)
+    renamed, skipped = move_subtree(d, os.listdir(d), ["a"], ["animals"], copy=True)
     assert skipped == []
     assert len(renamed) == 5
     after = os.listdir(d)
@@ -309,12 +340,12 @@ def test_rename_subtree_copy_keeps_originals(tmp_path):
     assert all(name in after for name in renamed)
 
 
-def test_rename_subtree_copy_within_same_root_skips_identity_conflicts(tmp_path):
+def test_move_subtree_copy_within_same_root_skips_identity_conflicts(tmp_path):
     d = str(tmp_path)
     for name in LISTING:
         _touch(d, name)
     before = sorted(os.listdir(d))
-    renamed, skipped = rename_subtree(d, os.listdir(d), ["a", "d"], "dogs", copy=True)
+    renamed, skipped = move_subtree(d, os.listdir(d), ["a", "d"], ["a", "dogs"], copy=True)
     assert renamed == []
     assert sorted(skipped) == [
         "stamped.a.stamped.d.stamped.p.v.png",

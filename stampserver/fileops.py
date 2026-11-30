@@ -26,6 +26,21 @@ def validate_stamp_name(text):
     return (True, cleaned)
 
 
+def validate_stamp_path(text):
+    """Validate a '/'-joined absolute stamp path such as ``animals/dogs``.
+
+    Each segment must pass validate_stamp_name. Returns ``(True, segments)``
+    or ``(False, message)``.
+    """
+    segments = []
+    for part in text.strip().split("/"):
+        ok, result = validate_stamp_name(part)
+        if not ok:
+            return (False, f"Invalid stamp path '{text.strip()}': {result}")
+        segments.append(result)
+    return (True, segments)
+
+
 def unique_suffixed_name(res_dir, filename, suffix, separator=""):
     """Return a filename (not a path) that inserts `suffix` before the extension
     of `filename` and is guaranteed not to collide with an existing file in
@@ -228,7 +243,7 @@ def rename_to_path(res_dir, filename, new_path, copy=False, index=None):
     still race and overwrite.
 
     `index` is an identity_index() of `res_dir`'s listing; pass one in to
-    avoid re-listing the directory on every call (e.g. from rename_subtree).
+    avoid re-listing the directory on every call (e.g. from move_subtree).
     It is updated in place to reflect the rename, so it stays current across
     a sequence of calls. When omitted, it's built fresh from `res_dir`.
     """
@@ -263,31 +278,31 @@ def rename_to_path(res_dir, filename, new_path, copy=False, index=None):
     return new_name
 
 
-def rename_subtree(res_dir, listing, path, segment, copy=False):
-    """Replace the last segment of `path` with `segment` for every file at
-    `path` or deeper, keeping deeper segments. Returns (renamed, skipped):
-    the new filenames, and the old filenames left alone because their
-    destination already existed (or vanished mid-rename).
+def move_subtree(res_dir, listing, path, new_path, copy=False):
+    """Re-root every file at `path` or deeper under `new_path`, keeping the
+    segments below `path`: with path ``a/b`` and new_path ``x``, ``a/b/c``
+    becomes ``x/c``. Returns (renamed, skipped): the new filenames, and the
+    old filenames left alone because their destination already existed (or
+    vanished mid-rename).
 
-    Raises ValueError if `path` is empty (an empty path has no last segment
-    to replace, and would otherwise prepend `segment` to every file in
-    `listing`) or if `segment` contains "." or "/". Entries in `listing`
-    that are not regular files (already gone, or a directory that happens
-    to match the stamped-name pattern) are silently ignored -- they are not
-    renameable and appear in neither `renamed` nor `skipped`. A no-op
-    request (`segment == path[-1]`) returns ([], []) without touching the
-    filesystem. A file whose destination would share an identity_key (see
-    identity_key) with a different existing file is skipped rather than
-    renamed -- IdentityConflictError is a FileExistsError, so it lands in
-    `skipped` the same way an ordinary name collision does.
+    Raises ValueError if `path` or `new_path` is empty (an empty `path` would
+    match unstamped files too) or a `new_path` segment contains "." or "/".
+    Entries in `listing` that are not regular files (already gone, or a
+    directory that happens to match the stamped-name pattern) are silently
+    ignored -- they are not renameable and appear in neither `renamed` nor
+    `skipped`. A no-op request (`new_path == path`) returns ([], []) without
+    touching the filesystem. A file whose destination would share an
+    identity_key (see identity_key) with a different existing file is
+    skipped rather than renamed -- IdentityConflictError is a
+    FileExistsError, so it lands in `skipped` the same way an ordinary name
+    collision does.
     """
-    if not path:
-        raise ValueError("rename_subtree requires a non-empty stamp path")
-    if "." in segment or "/" in segment:
-        raise ValueError(f"invalid stamp segment in {segment!r}")
-    if segment == path[-1]:
+    if not path or not new_path:
+        raise ValueError("move_subtree requires non-empty stamp paths")
+    if any("." in s or "/" in s for s in new_path):
+        raise ValueError(f"invalid stamp segment in {new_path!r}")
+    if new_path == path:
         return [], []
-    seg_index = len(path) - 1
     index = identity_index(listing)
     renamed, skipped = [], []
     for name in sorted(listing):
@@ -298,7 +313,7 @@ def rename_subtree(res_dir, listing, path, segment, copy=False):
             continue
         try:
             renamed.append(rename_to_path(
-                res_dir, name, replace_segment(file_path, seg_index, segment),
+                res_dir, name, new_path + file_path[len(path):],
                 copy=copy, index=index))
         except (FileExistsError, FileNotFoundError):
             skipped.append(name)
