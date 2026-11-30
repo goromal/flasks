@@ -35,6 +35,13 @@
     #status { margin-top: 12px; font-size: 14px; min-height: 20px; }
     #status.ok { color: green; }
     #status.error { color: red; }
+    #draft-status { margin-left: 12px; font-size: 13px; color: #888; }
+    #draft-status.error { color: #b35900; }
+    #draft-conflict {
+      display: none; margin-top: 12px; padding: 10px 12px; font-size: 14px;
+      background: #fff8e1; border: 1px solid #f0d58a; border-radius: 4px;
+    }
+    #draft-conflict button { margin: 6px 8px 0 0; font-size: 13px; cursor: pointer; }
 
     hr { margin: 36px 0; border: none; border-top: 1px solid #ddd; }
 
@@ -90,11 +97,18 @@
     </label>
 
     <label for="msg">Message</label>
-    <textarea id="msg" name="msg" required placeholder="Type your message here…"></textarea>
+    <textarea id="msg" name="msg" required readonly placeholder="Loading draft…"></textarea>
     <p class="hint" id="task-hint" style="display:none;">
       First line is the task title; the second line and beyond become the task description.
     </p>
     <button type="submit" id="submit-btn">Send</button>
+    <span id="draft-status"></span>
+    <div id="draft-conflict">
+      This draft was changed in another browser, so the newer version is shown.
+      <br>
+      <button type="button" onclick="restoreConflictDraft()">Use this browser's version instead</button>
+      <button type="button" onclick="dismissConflict()">Keep the newer version</button>
+    </div>
   </form>
   <p id="status"></p>
 
@@ -202,13 +216,214 @@
       return prefix + body;
     }
 
+    // ---- Draft autosave ---------------------------------------------------
+    // Every edit is saved to the server (so the draft follows you to another
+    // browser) and mirrored to localStorage (so it survives the server being
+    // unreachable). The server hands out a revision number on every save; a
+    // save names the revision it was edited from, and the server refuses it if
+    // another browser has saved since, which lands in handleConflict().
+    const DRAFT_KEY = 'intake-ui-draft';
+    const draft = {
+      baseRev: 0,      // server revision this page's fields are based on
+      dirty: false,    // edits not yet acknowledged by the server
+      inFlight: null,  // promise for the save currently on the wire
+      timer: null,     // debounce / retry timer
+      conflictLocal: null,
+    };
+
+    function el(id) { return document.getElementById(id); }
+
+    function readFields() {
+      return {
+        msg: el('msg').value,
+        prefix: el('prefix').value,
+        journal_date: el('journal_date').value,
+        action: el('action_flag').checked,
+      };
+    }
+
+    function applyFields(d) {
+      el('msg').value = d.msg || '';
+      el('prefix').value = d.prefix || '';
+      el('journal_date').value = d.journal_date || '';
+      el('action_flag').checked = !!d.action;
+      syncPrefixUi();
+    }
+
+    function sameFields(a, b) {
+      return (a.msg || '') === (b.msg || '') && (a.prefix || '') === (b.prefix || '') &&
+        (a.journal_date || '') === (b.journal_date || '') && !!a.action === !!b.action;
+    }
+
+    function storeLocal() {
+      try {
+        localStorage.setItem(DRAFT_KEY, JSON.stringify(
+          {fields: readFields(), base_rev: draft.baseRev, dirty: draft.dirty}));
+      } catch (e) {}
+    }
+
+    function loadLocal() {
+      try { return JSON.parse(localStorage.getItem(DRAFT_KEY)); } catch (e) { return null; }
+    }
+
+    function setDraftStatus(text, cls) {
+      const s = el('draft-status');
+      s.textContent = text;
+      s.className = cls || '';
+    }
+
+    function scheduleSave(delay) {
+      clearTimeout(draft.timer);
+      draft.timer = setTimeout(saveDraft, delay);
+    }
+
+    function onEdit() {
+      draft.dirty = true;
+      storeLocal();
+      setDraftStatus('Saving…');
+      scheduleSave(500);
+    }
+
+    async function saveDraft() {
+      clearTimeout(draft.timer);
+      while (draft.inFlight) await draft.inFlight;
+      if (!draft.dirty) return;
+      const fields = readFields();
+      draft.inFlight = (async () => {
+        try {
+          const resp = await fetch('draft', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(Object.assign({base_rev: draft.baseRev}, fields)),
+          });
+          const data = await resp.json();
+          if (resp.ok && data.ok) {
+            draft.baseRev = data.rev;
+            // Typing may have continued while this save was on the wire.
+            draft.dirty = !sameFields(fields, readFields());
+            storeLocal();
+            if (draft.dirty) scheduleSave(500);
+            else setDraftStatus('Draft saved');
+          } else if (resp.status === 409) {
+            handleConflict(data.draft);
+          } else {
+            throw new Error(data.error || ('HTTP ' + resp.status));
+          }
+        } catch (e) {
+          setDraftStatus('Draft kept in this browser only — retrying…', 'error');
+          scheduleSave(5000);
+        }
+      })();
+      try { await draft.inFlight; } finally { draft.inFlight = null; }
+    }
+
+    // Another browser saved (or sent) the draft since this page last synced.
+    // Show the newer version, but hold on to this page's text so nothing is
+    // lost if it was the one worth keeping.
+    function handleConflict(server) {
+      const local = readFields();
+      draft.baseRev = server.rev || 0;
+      draft.dirty = false;
+      if (!sameFields(local, server) && (local.msg || '').trim()) {
+        draft.conflictLocal = local;
+        el('draft-conflict').style.display = 'block';
+      }
+      applyFields(server);
+      storeLocal();
+      setDraftStatus('Draft saved');
+    }
+
+    function restoreConflictDraft() {
+      if (draft.conflictLocal) applyFields(draft.conflictLocal);
+      dismissConflict();
+      onEdit();
+    }
+
+    function dismissConflict() {
+      draft.conflictLocal = null;
+      el('draft-conflict').style.display = 'none';
+    }
+
+    // Pick up edits made in another browser when coming back to this tab.
+    async function refreshDraft() {
+      if (draft.dirty || draft.inFlight) { if (draft.dirty) saveDraft(); return; }
+      try {
+        const resp = await fetch('draft');
+        if (!resp.ok) return;
+        const server = await resp.json();
+        if (!draft.dirty && (server.rev || 0) !== draft.baseRev) {
+          draft.baseRev = server.rev || 0;
+          applyFields(server);
+          storeLocal();
+        }
+      } catch (e) {}
+    }
+
+    async function initDraft() {
+      const local = loadLocal();
+      let server = null;
+      try {
+        const resp = await fetch('draft');
+        if (resp.ok) server = await resp.json();
+      } catch (e) {}
+
+      if (!server) {
+        // Server unreachable: fall back to this browser's copy and keep trying.
+        if (local && local.fields) {
+          applyFields(local.fields);
+          draft.baseRev = local.base_rev || 0;
+          draft.dirty = !!local.dirty;
+        }
+        if (draft.dirty) scheduleSave(0);
+      } else if (local && local.dirty && local.fields) {
+        // Edits from a previous visit never reached the server.
+        applyFields(local.fields);
+        draft.baseRev = local.base_rev || 0;
+        if ((server.rev || 0) === draft.baseRev) {
+          draft.dirty = true;
+          scheduleSave(0);
+        } else {
+          handleConflict(server);
+        }
+      } else {
+        applyFields(server);
+        draft.baseRev = server.rev || 0;
+        storeLocal();
+      }
+
+      const msg = el('msg');
+      msg.readOnly = false;
+      syncPrefixUi(); // restores the real placeholder
+      msg.addEventListener('input', onEdit);
+      el('prefix').addEventListener('change', onEdit);
+      el('journal_date').addEventListener('change', onEdit);
+      el('action_flag').addEventListener('change', onEdit);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') refreshDraft();
+      });
+      window.addEventListener('online', () => { if (draft.dirty) saveDraft(); });
+      // Last-chance flush when the tab closes; localStorage already holds a copy.
+      window.addEventListener('pagehide', () => {
+        if (!draft.dirty || !navigator.sendBeacon) return;
+        navigator.sendBeacon('draft', new Blob(
+          [JSON.stringify(Object.assign({base_rev: draft.baseRev}, readFields()))],
+          {type: 'application/json'}));
+      });
+    }
+
+    initDraft();
+
     async function sendMessage(event) {
       event.preventDefault();
-      const text = composeMessage();
       const btn = document.getElementById('submit-btn');
       const status = document.getElementById('status');
-
       btn.disabled = true;
+      // Let any save on the wire land first so its revision can't arrive after
+      // the one the submit hands back.
+      clearTimeout(draft.timer);
+      while (draft.inFlight) await draft.inFlight;
+      const text = composeMessage();
+
       status.textContent = '';
       status.className = '';
 
@@ -224,14 +439,22 @@
           status.className = 'ok';
           document.getElementById('intake-form').reset();
           syncPrefixUi(); // reset() clears the select, so hide the journal date again
+          dismissConflict();
+          draft.baseRev = data.rev;
+          draft.dirty = !data.draft_cleared; // if the server couldn't clear it, save the empty form
+          storeLocal();
+          if (draft.dirty) scheduleSave(0);
+          else setDraftStatus('');
           setTimeout(() => { status.textContent = ''; status.className = ''; }, 2500);
         } else {
           status.textContent = 'Error: ' + (data.error || 'unknown');
           status.className = 'error';
+          if (draft.dirty) scheduleSave(0);
         }
       } catch (e) {
         status.textContent = 'Error: ' + e.message;
         status.className = 'error';
+        if (draft.dirty) scheduleSave(0);
       }
 
       btn.disabled = false;
