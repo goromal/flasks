@@ -59,8 +59,9 @@ def test_autoplay_blank_restamp_still_skips(monkeypatch, tmp_path):
 
 
 def _delete(module, stamp, confirm):
-    with module.app.test_request_context('/delete-stamp/' + stamp, method='POST', data={'confirm': confirm}):
-        response = module.delete_stamp.__wrapped__(stamp)
+    token = module.stamp_token(stamp.split('/'))
+    with module.app.test_request_context('/delete-stamp/' + token, method='POST', data={'confirm': confirm}):
+        response = module.delete_stamp.__wrapped__(token)
         return response, module.flask.get_flashed_messages()
 
 
@@ -72,7 +73,7 @@ def test_delete_stamp_requires_exact_confirmation(monkeypatch, tmp_path):
     response, messages = _delete(module, 'foo', 'fo')
 
     assert target.exists()
-    assert response.location.endswith('/restamp/foo')
+    assert response.location.endswith('/restamp/' + module.stamp_token(['foo']))
     assert 'nothing was deleted' in messages[0]
 
 
@@ -102,7 +103,7 @@ def test_delete_substamp_redirects_to_parent(monkeypatch, tmp_path):
 
     assert not (tmp_path / 'stamped.foo.stamped.bar.b.png').exists()
     assert (tmp_path / 'stamped.foo.a.png').exists()
-    assert response.location.endswith('/restamp/foo')
+    assert response.location.endswith('/restamp/' + module.stamp_token(['foo']))
 
 
 CROP_EDITS = json.dumps([{'type': 'crop', 'x': 0, 'y': 0, 'width': 5, 'height': 5}])
@@ -278,7 +279,7 @@ def test_pages_render_picker_and_views(monkeypatch, tmp_path):
     assert 'View: mix' in page and '2 file(s)' in page
     assert 'name="file_stamp"' in page and 'id="apply_all"' not in page
 
-    assert 'id="stampPicker"' in client.get('/restamp/foo').get_data(as_text=True)
+    assert 'id="stampPicker"' in client.get('/restamp/foo', follow_redirects=True).get_data(as_text=True)
 
     client.post('/views/delete', data={'original': 'mix', 'name': 'edited'})
     assert module.view_store.all(str(tmp_path)) == {}
@@ -294,3 +295,63 @@ def test_view_post_for_a_file_outside_the_view_is_refused(monkeypatch, tmp_path)
     client.post('/view/v', data={'action': 'restamp', 'text': 'q', 'file_stamp': 'foo'})
 
     assert (tmp_path / 'stamped.foo.photo.png').exists()
+
+
+def test_restamp_urls_hide_the_stamp_path(monkeypatch, tmp_path):
+    module = _server(monkeypatch, tmp_path)
+    (tmp_path / 'stamped.secret.stamped.inner.a.png').write_bytes(b'x')
+    client = _client(module, monkeypatch)
+    token = module.stamp_token(['secret', 'inner'])
+
+    page = client.get('/restamp/' + token).get_data(as_text=True)
+
+    assert len(token) == 16 and 'secret' not in token
+    assert 'href="/restamp/secret' not in page
+    assert 'action="/restamp/' + token + '"' in page
+    assert 'action="/delete-stamp/' + token + '"' in page
+
+
+def test_stamp_token_depends_on_the_secret_key(monkeypatch, tmp_path):
+    module = _server(monkeypatch, tmp_path)
+    token = module.stamp_token(['foo'])
+    monkeypatch.setattr(module.app, 'secret_key', b'other-secret')
+
+    assert module.stamp_token(['foo']) != token
+
+
+def test_legacy_restamp_url_redirects_to_its_token(monkeypatch, tmp_path):
+    module = _server(monkeypatch, tmp_path)
+    (tmp_path / 'stamped.foo.stamped.bar.a.png').write_bytes(b'x')
+    client = _client(module, monkeypatch)
+
+    response = client.get('/restamp/foo/bar')
+
+    assert response.status_code == 302
+    assert response.location.endswith('/restamp/' + module.stamp_token(['foo', 'bar']))
+
+
+def test_unknown_restamp_token_redirects_to_index(monkeypatch, tmp_path):
+    module = _server(monkeypatch, tmp_path)
+    (tmp_path / 'stamped.foo.a.png').write_bytes(b'x')
+    client = _client(module, monkeypatch)
+
+    response = client.get('/restamp/' + module.stamp_token(['gone']))
+
+    assert response.status_code == 302 and response.location == '/'
+    assert client.get('/restamp/gone').location == '/'
+
+
+def test_restamping_the_last_file_redirects_to_surviving_ancestor(monkeypatch, tmp_path):
+    module = _server(monkeypatch, tmp_path)
+    (tmp_path / 'stamped.foo.a.png').write_bytes(b'x')
+    (tmp_path / 'stamped.foo.stamped.bar.b.png').write_bytes(b'x')
+    client = _client(module, monkeypatch)
+    token = module.stamp_token(['foo', 'bar'])
+    client.get('/restamp/' + token)
+
+    response = client.post('/restamp/' + token, data={'action': 'restamp', 'text': 'baz'})
+
+    assert (tmp_path / 'stamped.foo.stamped.baz.b.png').exists()
+    assert response.status_code == 302
+    assert response.location.endswith('/restamp/' + module.stamp_token(['foo']))
+    assert client.get('/restamp/' + token).location == '/'

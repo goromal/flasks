@@ -1,3 +1,5 @@
+import hmac
+import hashlib
 import io
 import os
 import json
@@ -482,12 +484,47 @@ def _handle_stamp_post():
     except (ValueError, OSError, RuntimeError, KeyError, TypeError) as e:
         flask.flash(str(e))
 
-def _quoted_path(path):
-    return "/".join(quote(segment, safe="") for segment in path)
+def stamp_token(path):
+    """An opaque URL token for stamp path `path`: a truncated HMAC keyed by the
+    app secret, so stamp names stay out of URLs, history and proxy logs."""
+    digest = hmac.new(app.secret_key, b"restamp-url\0" + join_stamp_path(path).encode(), hashlib.sha256)
+    return digest.hexdigest()[:16]
 
 
 def restamp_url(path):
-    return urlroot + "restamp/" + _quoted_path(path)
+    return urlroot + "restamp/" + stamp_token(path)
+
+
+def _known_stamp_paths(listing):
+    """Every stamp path in the index tree, the legacy empty stamp included."""
+    def flatten(nodes):
+        for node in nodes:
+            yield node["path"]
+            yield from flatten(node["children"])
+    return list(flatten(stamp_tree(listing)))
+
+
+def resolve_stamp_token(token, listing):
+    """The stamp path in `listing` whose token is `token`, or None once no
+    file is stamped at or under it anymore."""
+    for path in _known_stamp_paths(listing):
+        if hmac.compare_digest(stamp_token(path), token):
+            return path
+    return None
+
+
+def _surviving_stamp_url(path, listing):
+    """Restamp URL of `path`, or of its nearest ancestor that still has files,
+    or the index when none does."""
+    for depth in range(len(path), 0, -1):
+        if files_under_path(listing, path[:depth]):
+            return restamp_url(path[:depth])
+    return urlroot
+
+
+def _stale_stamp_redirect():
+    flask.flash("That stamp no longer has any files.")
+    return flask.redirect(urlroot)
 
 
 def delete_confirm_phrase(path):
@@ -606,15 +643,22 @@ def stamped(stamp=""):
     global args
     global stampserver
     global urlroot
-    path = split_stamp_path(stamp)
-    # A bare legacy empty stamp (the whole path is [""]) is fine, but any other
-    # empty segment (a "//" in the middle, or a trailing slash) would make a
-    # child link 308-redirect into a different, wrong stamp path.
-    if any("." in segment for segment in path) or ("" in path and path != [""]):
-        flask.abort(404)
+    listing = _listing()
+    path = resolve_stamp_token(stamp, listing)
+    if path is None:
+        # Pre-token bookmarks name the stamp path itself; move them onto the
+        # token URL so the name doesn't linger in the address bar.
+        legacy = split_stamp_path(stamp)
+        if legacy in _known_stamp_paths(listing):
+            return flask.redirect(restamp_url(legacy))
+        return _stale_stamp_redirect()
     if flask.request.method == "POST":
         with FS_LOCK:
             _handle_restamp_post(path)
+        # Restamping a stamp's last file retires its token; land on the
+        # nearest stamp that still exists instead of a dead URL.
+        if not files_under_path(_listing(), path):
+            return flask.redirect(_surviving_stamp_url(path, _listing()))
     res, msg = stampserver.load_stamped(path)
     root = restamp_url(path)[len(urlroot):]
     listing = _listing()
@@ -628,7 +672,7 @@ def stamped(stamp=""):
         stamp_path=path,
         subtree_count=len(files_under_path(listing, path)),
         delete_phrase=delete_confirm_phrase(path),
-        delete_url=urlroot + "delete-stamp/" + _quoted_path(path),
+        delete_url=urlroot + "delete-stamp/" + stamp_token(path),
         crumbs=[(segment or "(empty)", restamp_url(path[:i + 1])) for i, segment in enumerate(path)],
         substamps=substamps,
         **picker_context(listing, path),
@@ -726,9 +770,9 @@ def delete_stamp(stamp=""):
     The form must echo the stamp path back in its `confirm` field, so a stray
     or replayed POST can't wipe a category.
     """
-    path = split_stamp_path(stamp)
-    if any("." in segment for segment in path) or ("" in path and path != [""]):
-        flask.abort(404)
+    path = resolve_stamp_token(stamp, _listing())
+    if path is None:
+        return _stale_stamp_redirect()
     if flask.request.form.get("confirm", "").strip() != delete_confirm_phrase(path):
         flask.flash(f"Type \u201c{delete_confirm_phrase(path)}\u201d exactly to confirm deletion; nothing was deleted.")
         return flask.redirect(restamp_url(path))
@@ -743,8 +787,7 @@ def delete_stamp(stamp=""):
         msg += " Could not delete: " + ", ".join(failed)
     # The page only shows the first flashed message.
     flask.flash(msg)
-    # A parent stamp still exists to land on; a root stamp is now gone.
-    return flask.redirect(restamp_url(path[:-1]) if len(path) > 1 else urlroot)
+    return flask.redirect(_surviving_stamp_url(path[:-1], _listing()))
 
 @bp.route("/zzz", methods=["GET","POST"])
 @flask_login.login_required

@@ -295,6 +295,59 @@
             display: none;
         }
 
+        /* Fullscreen media overlay: tapping an image (or auto-play) pins the
+           media container over the whole viewport on a black backdrop. iPhone
+           Safari has no element Fullscreen API, so this is a page overlay; the
+           edit canvases, queued-edit preview and whitespace padding are hidden
+           while it is open. */
+        .image-container.media-fullscreen {
+            position: fixed;
+            inset: 0;
+            z-index: 5000;
+            width: auto;
+            max-width: none;
+            margin: 0;
+            padding: 0 !important;
+            border-radius: 0;
+            box-shadow: none;
+            background-color: #000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .image-container.media-fullscreen img,
+        .image-container.media-fullscreen video {
+            width: 100%;
+            height: 100%;
+            max-width: none;
+            max-height: none;
+            object-fit: contain;
+        }
+        .image-container.media-fullscreen canvas,
+        .image-container.media-fullscreen .queued-edit-badge {
+            display: none !important;
+        }
+        .image-container #currentImage { cursor: zoom-in; }
+        .image-container.media-fullscreen #currentImage { cursor: zoom-out; }
+        .media-fullscreen-close {
+            display: none;
+            position: absolute;
+            top: max(12px, env(safe-area-inset-top));
+            right: max(12px, env(safe-area-inset-right));
+            z-index: 1;
+            width: 44px;
+            height: 44px;
+            border: none;
+            border-radius: 50%;
+            background: rgba(33, 37, 41, 0.7);
+            color: #fff;
+            font-size: 1.6rem;
+            line-height: 1;
+            cursor: pointer;
+        }
+        .image-container.media-fullscreen .media-fullscreen-close { display: block; }
+        body.media-fullscreen-open { overflow: hidden; }
+
         .jobs-panel {
             margin: 0 0 20px;
             padding: 12px 16px;
@@ -2618,6 +2671,61 @@
             updateStagedSummary();
         }
         initQueuedPreview();
+        // ===== FULLSCREEN MEDIA =====
+        // Tapping the image opens it in a fullscreen overlay (and real browser
+        // fullscreen where the element Fullscreen API exists, which needs that
+        // tap). Auto-play opens every file in the overlay on load; there's no
+        // tap then, so it stays a page overlay. Tap the image, the close
+        // button, or press Escape to close.
+        function mediaContainer() {
+            const media = document.getElementById('currentImage') || document.getElementById('currentVideo');
+            return media ? media.closest('.image-container') : null;
+        }
+
+        function openMediaFullscreen(viaTap) {
+            const container = mediaContainer();
+            if (!container || container.classList.contains('media-fullscreen')) return;
+            if (!container.querySelector('.media-fullscreen-close')) {
+                const close = document.createElement('button');
+                close.type = 'button';
+                close.className = 'media-fullscreen-close';
+                close.setAttribute('aria-label', 'Exit fullscreen');
+                close.innerHTML = '&times;';
+                close.addEventListener('click', e => { e.stopPropagation(); closeMediaFullscreen(); });
+                container.appendChild(close);
+            }
+            container.classList.add('media-fullscreen');
+            document.body.classList.add('media-fullscreen-open');
+            if (viaTap && container.requestFullscreen) container.requestFullscreen().catch(() => {});
+        }
+
+        function closeMediaFullscreen() {
+            const container = mediaContainer();
+            if (!container || !container.classList.contains('media-fullscreen')) return;
+            container.classList.remove('media-fullscreen');
+            document.body.classList.remove('media-fullscreen-open');
+            if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        }
+
+        (function initMediaFullscreen() {
+            const img = document.getElementById('currentImage');
+            if (img) {
+                img.addEventListener('click', () => {
+                    const container = mediaContainer();
+                    if (container.classList.contains('media-fullscreen')) {
+                        closeMediaFullscreen();
+                    } else if (!(typeof cropMode !== 'undefined' && (cropMode || whiteRectMode))) {
+                        openMediaFullscreen(true);
+                    }
+                });
+            }
+            document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMediaFullscreen(); });
+            // Leaving browser fullscreen (Escape, system gesture) closes the overlay too.
+            document.addEventListener('fullscreenchange', () => {
+                if (!document.fullscreenElement) closeMediaFullscreen();
+            });
+        })();
+
         // ===== RESTAMP AUTO-PLAY =====
 
         {% if deck %}
@@ -2642,6 +2750,7 @@
         function startAutoplay() {
             const video = document.getElementById('currentVideo');
             const img = document.getElementById('currentImage');
+            openMediaFullscreen(false);
             if (video) {
                 video.loop = false;   // let it reach 'ended' so we can advance
                 video.addEventListener('ended', autoplayAdvance, { once: true });
