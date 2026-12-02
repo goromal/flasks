@@ -7,6 +7,8 @@ import json
 import argparse
 from datetime import datetime, timedelta
 import subprocess
+import urllib.parse
+import urllib.request
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--port", action="store", type=int, default=5000, help="Port to run the server on")
@@ -32,6 +34,68 @@ def expanduser_for(user, path):
 
 refresh_times = {}
 
+
+class OuraCredentialsGenerator:
+    """Oura OAuth2 code flow with the same interface as
+    HeadlessCredentialsGenerator. The secrets file holds the Oura API app's
+    client_id, client_secret, and redirect_uri; the redirect target need not
+    load, since the code is copied back from the browser's address bar.
+
+    Oura refresh tokens are single-use and rotate on every refresh, so the
+    token file must live outside ~/secrets (which authm overwrites from the
+    cloud copy). This service runs as root, so the file is handed to `owner`.
+    """
+
+    AUTHORIZE_URL = "https://cloud.ouraring.com/oauth/authorize"
+    TOKEN_URL = "https://api.ouraring.com/oauth/token"
+
+    def __init__(self, secrets_file, refresh_token, scope=None, owner="andrew"):
+        with open(secrets_file) as f:
+            self._client = json.load(f)
+        self._token_file = refresh_token
+        self._scope = " ".join(scope or ["daily"])
+        self._owner = owner
+        self._state = os.urandom(8).hex()
+
+    def getAuthUrl(self):
+        return self.AUTHORIZE_URL + "?" + urllib.parse.urlencode({
+            "response_type": "code",
+            "client_id": self._client["client_id"],
+            "redirect_uri": self._client["redirect_uri"],
+            "scope": self._scope,
+            "state": self._state,
+        })
+
+    def authorize(self, auth_code):
+        """Accepts either the bare code or the full redirected URL."""
+        auth_code = auth_code.strip()
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(auth_code).query)
+        if "code" in query:
+            auth_code = query["code"][0]
+        body = urllib.parse.urlencode({
+            "grant_type": "authorization_code",
+            "code": auth_code,
+            "redirect_uri": self._client["redirect_uri"],
+            "client_id": self._client["client_id"],
+            "client_secret": self._client["client_secret"],
+        }).encode()
+        with urllib.request.urlopen(self.TOKEN_URL, data=body, timeout=30) as resp:
+            tokens = json.load(resp)
+        self._save(tokens)
+
+    def _save(self, tokens):
+        pw = pwd.getpwnam(self._owner)
+        token_dir = os.path.dirname(self._token_file)
+        os.makedirs(token_dir, exist_ok=True)
+        os.chown(token_dir, pw.pw_uid, pw.pw_gid)
+        tmp = f"{self._token_file}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(tokens, f, indent=2)
+        os.chown(tmp, pw.pw_uid, pw.pw_gid)
+        os.replace(tmp, self._token_file)
+
+
 GENERATOR_CONFIGS = {
     "user": {
         "name": "User",
@@ -44,6 +108,17 @@ GENERATOR_CONFIGS = {
         "secrets_file": expanduser_for("andrew", GPD.getKwargsOrDefault("gmail_secrets_json")),
         "refresh_token": expanduser_for("andrew", "~/secrets/google/calendar_refresh.json"),
         "scope": ["https://www.googleapis.com/auth/calendar.events"],
+    },
+    # Rotating refresh tokens never expire while the daily report keeps
+    # using them, so no staleness warning; offered only once the Oura app's
+    # client secrets have been placed.
+    "oura": {
+        "name": "Oura",
+        "secrets_file": expanduser_for("andrew", "~/secrets/oura/client_secrets.json"),
+        "refresh_token": expanduser_for("andrew", "~/.local/state/oura_sleep_report/tokens.json"),
+        "generator": OuraCredentialsGenerator,
+        "code_hint": "Paste the redirected URL (or just its code)",
+        "warn_stale": False,
     },
     # "bot": {
     #     "name": "Bot",
@@ -76,13 +151,16 @@ def compute_elapsed_info(refresh_times):
     now = datetime.now()
     result = {}
     for key, ts in refresh_times.items():
+        warn_stale = GENERATOR_CONFIGS.get(key, {}).get("warn_stale", True)
         last = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
         delta = now - last
         total_secs = int(delta.total_seconds())
         days = delta.days
         hours = (total_secs % 86400) // 3600
         minutes = (total_secs % 3600) // 60
-        if days >= 7:
+        if not warn_stale:
+            color = "secondary"
+        elif days >= 7:
             color = "danger"
         elif days >= 6:
             color = "warning"
@@ -97,7 +175,10 @@ def index():
 
     if request.method == "POST" and not generators_initialized:
         for key, cfg in GENERATOR_CONFIGS.items():
-            generators[key] = HeadlessCredentialsGenerator(
+            if not os.path.exists(cfg["secrets_file"]):
+                continue
+            generator_cls = cfg.get("generator", HeadlessCredentialsGenerator)
+            generators[key] = generator_cls(
                 secrets_file=cfg["secrets_file"],
                 refresh_token=cfg["refresh_token"],
                 scope=cfg.get("scope"),

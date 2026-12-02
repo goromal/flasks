@@ -50,7 +50,7 @@
                 </p>
                 <form method="post" action="{{ url_for('auth.submit', gen_key=gen_key) }}">
                     <div class="mb-2">
-                        <input type="text" name="auth_code" class="form-control" placeholder="Enter authorization code"
+                        <input type="text" name="auth_code" class="form-control" placeholder="{{ generator_configs[gen_key].get('code_hint', 'Enter authorization code') }}"
                             required>
                     </div>
                     <button type="submit" class="btn btn-success">Submit Code</button>
