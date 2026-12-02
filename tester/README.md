@@ -59,7 +59,7 @@ previous local day (or `--report-date YYYY-MM-DD`) if any exam result was
 stored that day, from the UI or the API. Days without one submit nothing, so a
 manual survey answer (or its absence) stands; tactical keeps the highest
 result per day. Stateless, so re-running is safe; `--dry-run` only prints.
-ATS runs it daily at 05:00 (`ats-tester-report`).
+ATS runs it daily at 05:00 as part of `ats-learning-report`.
 
 ## Tests
 
