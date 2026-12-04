@@ -67,12 +67,9 @@
   // terminalControls.ts, which mirrors Agent UI): touch-drag scrolls tmux
   // history; Select turns the next drag into an xterm selection.
   function installTerminalControls(iframe, onSelectingChange) {
-    const STEP = 12;
     let selecting = false;
     let selectionStart = null;
     let scrollY = null;
-    let scrollMode = false;
-    let scrollOffset = 0;
     let doc = null;
 
     function terminal() {
@@ -199,50 +196,90 @@
       updateTouchSelection(term, cell);
       if (ending) setSelecting(false);
     }
-    // tmux copy-mode (prefix C-b, then [) gives line-by-line history scrolling.
-    function scrollLine(up) {
-      if (up) {
-        if (!scrollMode) {
-          sendKey('b', 66, true);
-          sendKey('[', 219);
-          scrollMode = true;
-          scrollOffset = 0;
-        }
-        sendKey('ArrowUp', 38);
-        scrollOffset += 1;
-      } else if (scrollMode) {
-        sendKey('ArrowDown', 40);
-        scrollOffset -= 1;
-        if (scrollOffset <= 0) {
-          sendKey('q', 81);
-          scrollMode = false;
-          scrollOffset = 0;
-        }
+    // Touch scrollback sends tmux Ctrl+wheel mouse events (bindings in the
+    // companion tmux config). tmux owns the copy-mode state -- wheel-up enters
+    // it, scrolling back to the bottom leaves it, a wheel-down on the live pane
+    // is dropped -- so a drag can never leak arrow keys to the agent as
+    // prompt-history navigation. One event per line, one line per cell height,
+    // so the text tracks the finger; a flick keeps coasting with momentum.
+    const SCROLL_FRICTION = 0.997; // velocity kept per millisecond of coasting
+    const SCROLL_MIN_VELOCITY = 0.05; // px/ms below which coasting stops
+    let scrollRemainder = 0;
+    let scrollSamples = [];
+    let momentumFrame = null;
+    function lineHeight(term) {
+      const screen = term.element && term.element.querySelector('.xterm-screen');
+      const height = screen ? screen.getBoundingClientRect().height / term.rows : 0;
+      return Math.max(8, height || 16);
+    }
+    // px > 0 (finger moving down) scrolls up into history.
+    function scrollPixels(px) {
+      const term = terminal();
+      if (!term || typeof term.input !== 'function') return;
+      scrollRemainder += px;
+      const step = lineHeight(term);
+      const lines = Math.trunc(scrollRemainder / step);
+      if (!lines) return;
+      scrollRemainder -= lines * step;
+      const seq = '\x1b[<' + (lines > 0 ? 80 : 81) + ';1;1M';
+      term.input(seq.repeat(Math.min(Math.abs(lines), 200)), false);
+    }
+    function stopMomentum() {
+      if (momentumFrame !== null && iframe.contentWindow) iframe.contentWindow.cancelAnimationFrame(momentumFrame);
+      momentumFrame = null;
+    }
+    function startMomentum(velocity) {
+      const view = iframe.contentWindow;
+      if (!view) return;
+      let last = view.performance.now();
+      function frame(now) {
+        const dt = Math.min(now - last, 50);
+        last = now;
+        velocity *= Math.pow(SCROLL_FRICTION, dt);
+        if (Math.abs(velocity) < SCROLL_MIN_VELOCITY) { momentumFrame = null; return; }
+        scrollPixels(velocity * dt);
+        momentumFrame = view.requestAnimationFrame(frame);
       }
+      momentumFrame = view.requestAnimationFrame(frame);
+    }
+    function startScrollTouch(event) {
+      stopMomentum();
+      scrollRemainder = 0;
+      scrollSamples = [];
+      scrollY = event.touches.length === 1 ? event.touches[0].clientY : null;
     }
     function handleScrollTouch(event) {
       if (scrollY === null || event.touches.length !== 1) return;
       const y = event.touches[0].clientY;
-      let delta = y - scrollY;
-      let steps = 0;
-      while (delta >= STEP) { delta -= STEP; steps += 1; }
-      while (delta <= -STEP) { delta += STEP; steps -= 1; }
-      if (steps === 0) return;
-      scrollY = y - delta;
-      if (steps < 0 && !scrollMode) return;
+      const now = event.timeStamp;
+      scrollSamples.push({ y, t: now });
+      while (scrollSamples.length && now - scrollSamples[0].t > 100) scrollSamples.shift();
+      scrollPixels(y - scrollY);
+      scrollY = y;
       event.preventDefault();
       event.stopImmediatePropagation();
-      for (let i = 0; i < Math.abs(steps); i += 1) scrollLine(steps > 0);
+    }
+    function endScrollTouch() {
+      if (scrollY !== null && scrollSamples.length > 1) {
+        const first = scrollSamples[0];
+        const last = scrollSamples[scrollSamples.length - 1];
+        const dt = last.t - first.t;
+        const velocity = dt > 0 ? (last.y - first.y) / dt : 0;
+        if (Math.abs(velocity) > 0.3) startMomentum(velocity);
+      }
+      scrollY = null;
+      scrollSamples = [];
     }
     function onStart(e) {
       if (selecting) handleSelectionTouch(e, false);
-      else scrollY = e.touches.length === 1 ? e.touches[0].clientY : null;
+      else startScrollTouch(e);
     }
     function onMove(e) { if (selecting) handleSelectionTouch(e, false); else handleScrollTouch(e); }
-    function onEnd(e) { if (selecting) handleSelectionTouch(e, true); else scrollY = null; }
-    function onCancel() { if (selecting) setSelecting(false); else scrollY = null; }
+    function onEnd(e) { if (selecting) handleSelectionTouch(e, true); else endScrollTouch(); }
+    function onCancel() { if (selecting) setSelecting(false); else endScrollTouch(); }
 
     function detach() {
+      stopMomentum();
       if (!doc) return;
       doc.removeEventListener('touchstart', onStart, true);
       doc.removeEventListener('touchmove', onMove, true);
