@@ -428,6 +428,9 @@ class AgentComposerStaticTest(unittest.TestCase):
         r = client.get("/assistant/static/agent_composer.js")
         self.assertEqual(r.status_code, 200)
         self.assertIn(b"AgentComposer", r.data)
+        r = client.get("/assistant/static/agent_terminal.js")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(b"window.AgentTerminal = ", r.data)
 
 
 if __name__ == "__main__":
