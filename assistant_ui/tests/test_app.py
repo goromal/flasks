@@ -21,7 +21,7 @@ class AppTest(unittest.TestCase):
             json.dump({"secret_key": "k", "password_hash": generate_password_hash("pw")}, handle)
         # Flask resolves templates/ and static/ next to the module; mirror the
         # packaged layout (the Nix build copies them there). static/ also holds
-        # the committed agent_composer.js symlink, so only remove the files this
+        # the committed agent_composer.js/agent_terminal.js symlinks, so only remove the files this
         # test copies in, not the whole directory.
         root = os.path.join(HERE, "..")
         templates_dir = os.path.join(root, "templates")
@@ -46,11 +46,16 @@ class AppTest(unittest.TestCase):
         self.assertIn('data-base="/assistant/agent"', body)
         self.assertIn("/assistant/static/assistant.js", body)
         self.assertIn("/assistant/static/agent_composer.js", body)
+        self.assertIn("/assistant/static/agent_terminal.js", body)
         script = self.client.get("/assistant/static/assistant.js")
         self.assertEqual(script.status_code, 200)
-        # Same terminal key bar as Agent UI, including Open URL.
-        self.assertIn("'Open URL'", script.get_data(as_text=True))
+        self.assertIn("AgentTerminal.mount(", script.get_data(as_text=True))
         script.close()
+        # Same terminal key bar as Agent UI (shared), including Open URL.
+        terminal = self.client.get("/assistant/static/agent_terminal.js")
+        self.assertEqual(terminal.status_code, 200)
+        self.assertIn("'Open URL'", terminal.get_data(as_text=True))
+        terminal.close()
         self.assertEqual(self.client.get("/assistant/static/assistant.css").status_code, 200)
         composer = self.client.get("/assistant/static/agent_composer.js")
         self.assertEqual(composer.status_code, 200)

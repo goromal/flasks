@@ -586,18 +586,17 @@ def test_terminal_page_has_agents_navigation_and_embeds_ttyd(configured_app):
     assert response.status_code == 200
     assert b'class="agents-link" href="/agents/"' in response.data
     assert f"/agents/terminal/?arg={name}".encode() in response.data
-    assert b'data-action="select"' in response.data
-    assert b'data-action="copy"' in response.data
-    assert b'data-action="open-url"' in response.data
-    assert b'data-action="paste"' in response.data
-    assert b'data-action="ctrl"' in response.data
-    assert b'data-action="shift"' in response.data
-    assert b'term.select(' in response.data
-    assert b'"touchstart"' in response.data
+    # Key bar + touch controls come from the inlined shared agent_terminal.js.
+    assert b"window.AgentTerminal = " in response.data
+    assert b'AgentTerminal.mount(document.getElementById("term")' in response.data
+    for label in (b"'Select'", b"'Copy'", b"'Open URL'", b"'Paste'", b"'Ctrl'", b"'Shift'"):
+        assert label in response.data
+    assert b"term.select(" in response.data
+    assert b"'touchstart'" in response.data
     assert b"term.getSelection()" in response.data
     assert b"term.paste(text)" in response.data
-    assert b"handleScrollTouch" in response.data
-    assert b"enterCopyMode" in response.data
+    assert b"startMomentum" in response.data
+    assert b"enterCopyMode" not in response.data
     assert b'id="composer"' in response.data
     assert b"AgentComposer.mount(" in response.data
     assert b"agent-composer__send" in response.data
@@ -606,16 +605,15 @@ def test_terminal_page_has_agents_navigation_and_embeds_ttyd(configured_app):
     assert token.encode() in response.data
 
 
-def test_agent_composer_js_is_safe_for_jinja_include():
-    # terminal.html does `{% include "agent_composer.js" %}` inside a <script>
-    # tag, so Jinja parses the file as a template: it must never contain
-    # Jinja delimiters or a literal "</script" that would break the include
-    # or let the composer's own content terminate the tag early. In the source
-    # tree this is a symlink to shared/agent_composer.js; packaged builds
-    # replace it with a copy, so only the content is checked.
-    path = os.path.join(
-        os.path.dirname(__file__), "..", "templates", "agent_composer.js"
-    )
+@pytest.mark.parametrize("shared", ["agent_composer.js", "agent_terminal.js"])
+def test_shared_js_is_safe_for_jinja_include(shared):
+    # terminal.html does `{% include "<shared>.js" %}` inside a <script> tag,
+    # so Jinja parses the file as a template: it must never contain Jinja
+    # delimiters or a literal "</script" that would break the include or let
+    # the file's own content terminate the tag early. In the source tree each
+    # is a symlink into shared/; packaged builds replace it with a copy, so
+    # only the content is checked.
+    path = os.path.join(os.path.dirname(__file__), "..", "templates", shared)
     with open(path, encoding="utf-8") as handle:
         content = handle.read()
     for forbidden in ("{{", "{%", "{#", "</script"):
