@@ -51,6 +51,36 @@ curl -s -X POST http://localhost:5757/tester/api/exams/3/submit \
   -H 'Content-Type: application/json' -d '{"answers": [1, 0]}'
 ```
 
+## Saved progress
+
+Every take page has **Save progress** (also Ctrl/Cmd+S). It stores the page's
+answers server-side, one draft per exam (`drafts` table), so you can resume on
+any device: the dashboard marks the exam *in progress* and its Take button
+becomes **Resume**. Submitting the exam (UI or API) or **Discard saved
+progress** clears the draft. Leaving the page with unsaved changes warns first.
+
+| Method | Path | Body / returns |
+|---|---|---|
+| `GET` | `/exam/<id>/progress` | `{"draft": null \| {"saved_at", "state"}}` |
+| `PUT` | `/exam/<id>/progress` | form state `{"fields": {"answer_N": value}, "chunk_size": n}` |
+| `DELETE` | `/exam/<id>/progress` | discard the draft |
+
+## Shelves
+
+Like folio's library shelves: an exam can sit on any number of shelves. The
+dashboard's chip row filters by *All exams*, a shelf, or *Unshelved* (the
+choice is remembered per browser), and the type tabs count within it. The
+active shelf can be renamed or deleted (its exams stay). Each exam's ⊞ button
+toggles its shelves or makes a new one.
+
+| Method | Path | Body / returns |
+|---|---|---|
+| `GET` | `/shelves` | `{"shelves": [{id, name, exam_count}]}` |
+| `POST` | `/shelves` | `{"name"}` → the shelf (201; 409 if the name exists, case-insensitive) |
+| `PATCH` | `/shelves/<id>` | `{"name"}` → rename (409 on a clash) |
+| `DELETE` | `/shelves/<id>` | delete the shelf, not its exams |
+| `PUT` | `/exam/<id>/shelves` | `{"shelf_ids": [...]}` → `{"shelf_ids"}` (replaces membership) |
+
 ## Survey report
 
 `tester-report --db-path ~/data/tester/tester.db` gives full credit on the

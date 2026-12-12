@@ -25,6 +25,49 @@
     }
     .type-section { display: none; }
     .type-section.active { display: block; }
+
+    [hidden] { display: none !important; }
+
+    /* Shelves, after folio's library: a chip row filters, a header manages the active one. */
+    .shelves { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+    .chip {
+        padding: 5px 12px;
+        border-radius: 999px;
+        border: 1px solid #ccd;
+        background: white;
+        color: #444;
+        cursor: pointer;
+        font-size: 0.85em;
+    }
+    .chip[aria-pressed="true"] { background: #34495e; border-color: #34495e; color: white; }
+    .chip .count { opacity: 0.65; margin-left: 3px; font-size: 0.9em; }
+    .chip.add { border-style: dashed; color: #777; }
+    .inline-form { display: inline-flex; gap: 6px; align-items: center; }
+    .inline-form input[type="text"] { margin: 0; width: 180px; padding: 5px 10px; }
+    .inline-form button, .text-btn {
+        background: none; border: none; color: #2c3e50; cursor: pointer;
+        font-size: 0.85em; font-weight: 600; padding: 4px 6px;
+    }
+    .text-btn.danger { color: #c0392b; }
+    .shelf-header { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+    .shelf-header h2 { margin: 0; }
+    .muted { color: #888; font-size: 0.85em; }
+    .shelf-tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+    .shelf-tag { font-size: 0.72em; font-weight: 500; color: #557; background: #eef1f6; border-radius: 4px; padding: 1px 6px; }
+    .draft-badge { white-space: nowrap; font-size: 0.72em; font-weight: 600; color: #b45309; background: #fff2cc; border-radius: 4px; padding: 1px 6px; margin-left: 6px; }
+    .icon-btn {
+        background: white; border: 1px solid #ccd; border-radius: 6px; cursor: pointer;
+        padding: 4px 9px; font-size: 0.9em; color: #444; vertical-align: middle;
+    }
+    .shelf-popover {
+        position: absolute; z-index: 10; background: white; border: 1px solid #ddd;
+        border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,0.15); padding: 10px 12px;
+        min-width: 200px; max-width: 260px; text-align: left;
+    }
+    .shelf-popover label { display: flex; gap: 8px; align-items: center; font-weight: 500; color: #333; margin: 4px 0; cursor: pointer; }
+    .shelf-popover form { display: flex; gap: 6px; margin-top: 8px; }
+    .shelf-popover input[type="text"] { margin: 0; padding: 5px 8px; font-size: 0.85em; }
+    .empty-row td { padding: 18px 4px; color: #999; text-align: center; font-size: 0.9em; }
 </style>
 {% endblock %}
 
@@ -37,6 +80,38 @@
     <a href="{{ urlroot }}create" class="btn btn-primary" style="margin-top:16px;">Create your first exam</a>
 </div>
 {% else %}
+
+<nav class="shelves" aria-label="Shelves" id="shelves-nav">
+    <button type="button" class="chip" data-shelf="all" aria-pressed="true">All exams <span class="count">{{ exams | length }}</span></button>
+    {% for sh in shelves %}
+    <button type="button" class="chip" data-shelf="{{ sh.id }}" aria-pressed="false">{{ sh.name }} <span class="count">{{ sh.exam_count }}</span></button>
+    {% endfor %}
+    {% if shelves %}
+    <button type="button" class="chip" data-shelf="none" aria-pressed="false">Unshelved <span class="count"></span></button>
+    {% endif %}
+    <button type="button" class="chip add" id="new-shelf-btn">+ New shelf</button>
+    <form class="inline-form" id="new-shelf-form" hidden>
+        <input type="text" placeholder="Shelf name" aria-label="Shelf name" autocomplete="off">
+        <button type="submit">Create</button>
+        <button type="button" data-cancel>Cancel</button>
+    </form>
+</nav>
+
+<div class="shelf-header" id="shelf-header" hidden>
+    <h2 id="shelf-title"></h2>
+    <button type="button" class="text-btn" id="rename-shelf-btn">Rename</button>
+    <button type="button" class="text-btn" id="delete-shelf-btn">Delete…</button>
+    <span id="delete-confirm" hidden>
+        <span class="muted">Delete this shelf? Its exams stay.</span>
+        <button type="button" class="text-btn danger" id="delete-shelf-yes">Delete shelf</button>
+        <button type="button" class="text-btn" id="delete-shelf-no">Cancel</button>
+    </span>
+    <form class="inline-form" id="rename-shelf-form" hidden>
+        <input type="text" aria-label="Rename shelf" autocomplete="off">
+        <button type="submit">Save</button>
+        <button type="button" data-cancel>Cancel</button>
+    </form>
+</div>
 
 {# Only types that actually have exams get a tab. #}
 {% set types = [('rote','Rote'),('multiple_choice','Multiple Choice'),('short_answer','Short Answer')] %}
@@ -72,8 +147,12 @@
         </thead>
         <tbody>
         {% for exam in group %}
-        <tr style="border-bottom:1px solid #f0f0f0;">
-            <td style="padding:10px 4px; font-weight:600;">{{ exam.title }}</td>
+        <tr class="exam-row" data-exam="{{ exam.id }}" style="border-bottom:1px solid #f0f0f0;">
+            <td style="padding:10px 4px; font-weight:600;">
+                {{ exam.title }}
+                {% if exam.draft_saved_at %}<span class="draft-badge" title="Progress saved {{ exam.draft_saved_at }}">in progress</span>{% endif %}
+                <div class="shelf-tags"></div>
+            </td>
             <td style="padding:10px 4px; color:#777; font-size:0.85em;">{{ exam.created_at }}</td>
             <td style="padding:10px 4px;">
                 {% if exam.last_score is not none %}
@@ -85,7 +164,8 @@
                 {% endif %}
             </td>
             <td style="padding:10px 4px; text-align:right;">
-                <a href="{{ urlroot }}exam/{{ exam.id }}/take" class="btn btn-primary" style="padding:6px 12px; font-size:0.82em;">Take</a>
+                <button type="button" class="icon-btn shelf-btn" title="Add to shelf" aria-label="Shelves for {{ exam.title }}">⊞</button>
+                <a href="{{ urlroot }}exam/{{ exam.id }}/take" class="btn btn-primary" style="padding:6px 12px; font-size:0.82em; margin-left:4px;">{% if exam.draft_saved_at %}Resume{% else %}Take{% endif %}</a>
                 {% if exam.exam_type == 'rote' %}
                 <a href="{{ urlroot }}exam/{{ exam.id }}/passage" class="btn btn-secondary" style="padding:6px 12px; font-size:0.82em; margin-left:4px;">Passage</a>
                 {% endif %}
@@ -96,11 +176,14 @@
             </td>
         </tr>
         {% endfor %}
+        <tr class="empty-row" hidden><td colspan="4">No exams of this type on this shelf.</td></tr>
         </tbody>
     </table>
 </div>
 </div>
 {% endfor %}
+
+<div class="shelf-popover" id="shelf-popover" role="dialog" hidden></div>
 
 <script>
     var TAB_KEY = 'tester-dashboard-type';
@@ -130,6 +213,262 @@
         // back to whichever tab is actually here.
         if (!saved || !selectType(saved)) selectType(first.dataset.type);
     })();
+</script>
+
+<script>
+(function () {
+    var URLROOT = {{ urlroot | tojson }};
+    var SHELF_KEY = 'tester-dashboard-shelf';
+    var shelves = {{ shelves | tojson }};
+    var examShelves = {{ exams | map(attribute='shelf_ids') | list | tojson }};
+    var examIds = {{ exams | map(attribute='id') | list | tojson }};
+    var shelvesOf = {};
+    examIds.forEach(function (id, i) { shelvesOf[id] = examShelves[i]; });
+    var filter = 'all';
+
+    function api(method, path, body) {
+        return fetch(URLROOT + path, {
+            method: method,
+            headers: body ? { 'Content-Type': 'application/json' } : {},
+            body: body ? JSON.stringify(body) : undefined,
+        }).then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (data) {
+                if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+                return data;
+            });
+        });
+    }
+    function fail(e) { alert(e.message); }
+    function shelfById(id) { return shelves.find(function (s) { return s.id === id; }); }
+    function onShelf(examId) {
+        var ids = shelvesOf[examId] || [];
+        if (filter === 'all') return true;
+        if (filter === 'none') return ids.length === 0;
+        return ids.indexOf(filter) !== -1;
+    }
+
+    function render() {
+        // A remembered shelf that has since been deleted falls back to All exams.
+        if (typeof filter === 'number' && !shelfById(filter)) filter = 'all';
+        if (filter === 'none' && !shelves.length) filter = 'all';
+        try { localStorage.setItem(SHELF_KEY, JSON.stringify(filter)); } catch (e) {}
+
+        document.querySelectorAll('#shelves-nav .chip[data-shelf]').forEach(function (chip) {
+            var key = chip.dataset.shelf;
+            var val = key === 'all' || key === 'none' ? key : Number(key);
+            chip.setAttribute('aria-pressed', String(val === filter));
+            var n = examIds.filter(function (id) {
+                var ids = shelvesOf[id];
+                return val === 'all' || (val === 'none' ? !ids.length : ids.indexOf(val) !== -1);
+            }).length;
+            chip.querySelector('.count').textContent = n;
+        });
+
+        document.querySelectorAll('.exam-row').forEach(function (row) {
+            var id = Number(row.dataset.exam);
+            row.hidden = !onShelf(id);
+            var tags = row.querySelector('.shelf-tags');
+            tags.innerHTML = '';
+            shelvesOf[id].forEach(function (sid) {
+                var s = shelfById(sid);
+                if (!s) return;
+                var t = document.createElement('span');
+                t.className = 'shelf-tag';
+                t.textContent = s.name;
+                tags.appendChild(t);
+            });
+        });
+
+        // Tab counts follow the shelf filter; an emptied type section says so.
+        document.querySelectorAll('.type-section').forEach(function (sec) {
+            var n = sec.querySelectorAll('.exam-row:not([hidden])').length;
+            sec.querySelector('.empty-row').hidden = n > 0;
+            var tab = document.querySelector('.type-tab[data-type="' + sec.dataset.type + '"] .tab-count');
+            if (tab) tab.textContent = n;
+        });
+
+        var active = typeof filter === 'number' ? shelfById(filter) : null;
+        document.getElementById('shelf-header').hidden = !active;
+        if (active) document.getElementById('shelf-title').textContent = active.name;
+    }
+
+    function setFilter(f) {
+        filter = f;
+        closeHeaderForms();
+        render();
+    }
+
+    // ── Shelf chip row ──
+    document.querySelectorAll('#shelves-nav .chip[data-shelf]').forEach(function (chip) {
+        chip.addEventListener('click', function () {
+            var key = chip.dataset.shelf;
+            setFilter(key === 'all' || key === 'none' ? key : Number(key));
+        });
+    });
+
+    function inlineForm(form, onSubmit, onCancel) {
+        var input = form.querySelector('input');
+        form.addEventListener('submit', function (e) { e.preventDefault(); onSubmit(input.value.trim()); });
+        form.querySelector('[data-cancel]').addEventListener('click', onCancel);
+        input.addEventListener('keydown', function (e) { if (e.key === 'Escape') onCancel(); });
+        return input;
+    }
+
+    var newBtn = document.getElementById('new-shelf-btn');
+    var newForm = document.getElementById('new-shelf-form');
+    function closeNew() { newForm.hidden = true; newBtn.hidden = false; }
+    var newInput = inlineForm(newForm, function (name) {
+        if (!name) return closeNew();
+        api('POST', 'shelves', { name: name }).then(function (s) {
+            try { localStorage.setItem(SHELF_KEY, JSON.stringify(s.id)); } catch (e) {}
+            location.reload();
+        }).catch(fail);
+    }, closeNew);
+    newBtn.addEventListener('click', function () {
+        newBtn.hidden = true; newForm.hidden = false; newInput.value = ''; newInput.focus();
+    });
+
+    // ── Active shelf header: rename / delete ──
+    var renameForm = document.getElementById('rename-shelf-form');
+    var confirmBox = document.getElementById('delete-confirm');
+    var headerBtns = ['shelf-title', 'rename-shelf-btn', 'delete-shelf-btn'].map(function (id) {
+        return document.getElementById(id);
+    });
+    function closeHeaderForms() {
+        renameForm.hidden = true;
+        confirmBox.hidden = true;
+        headerBtns.forEach(function (b) { b.hidden = false; });
+    }
+    var renameInput = inlineForm(renameForm, function (name) {
+        var s = shelfById(filter);
+        if (!s || !name || name === s.name) return closeHeaderForms();
+        api('PATCH', 'shelves/' + s.id, { name: name }).then(function () { location.reload(); }).catch(fail);
+    }, closeHeaderForms);
+    document.getElementById('rename-shelf-btn').addEventListener('click', function () {
+        headerBtns.forEach(function (b) { b.hidden = true; });
+        renameForm.hidden = false;
+        renameInput.value = shelfById(filter).name;
+        renameInput.focus();
+    });
+    document.getElementById('delete-shelf-btn').addEventListener('click', function () { confirmBox.hidden = false; });
+    document.getElementById('delete-shelf-no').addEventListener('click', closeHeaderForms);
+    document.getElementById('delete-shelf-yes').addEventListener('click', function () {
+        api('DELETE', 'shelves/' + filter).then(function () {
+            try { localStorage.setItem(SHELF_KEY, JSON.stringify('all')); } catch (e) {}
+            location.reload();
+        }).catch(fail);
+    });
+
+    // ── Per-exam shelf picker popover ──
+    var pop = document.getElementById('shelf-popover');
+    var popExam = null;
+
+    function saveExamShelves(examId, ids) {
+        return api('PUT', 'exam/' + examId + '/shelves', { shelf_ids: ids }).then(function (r) {
+            shelvesOf[examId] = r.shelf_ids;
+            render();
+            renderPopover();
+        }).catch(fail);
+    }
+
+    function renderPopover() {
+        if (popExam == null) return;
+        var current = shelvesOf[popExam];
+        pop.innerHTML = '';
+        if (!shelves.length) {
+            var p = document.createElement('p');
+            p.className = 'muted';
+            p.textContent = 'No shelves yet.';
+            pop.appendChild(p);
+        }
+        shelves.forEach(function (s) {
+            var label = document.createElement('label');
+            var box = document.createElement('input');
+            box.type = 'checkbox';
+            box.checked = current.indexOf(s.id) !== -1;
+            box.addEventListener('change', function () {
+                var next = box.checked ? current.concat([s.id])
+                                       : current.filter(function (id) { return id !== s.id; });
+                saveExamShelves(popExam, next);
+            });
+            label.appendChild(box);
+            label.appendChild(document.createTextNode(s.name));
+            pop.appendChild(label);
+        });
+        var form = document.createElement('form');
+        var input = document.createElement('input');
+        input.type = 'text';
+        input.placeholder = 'New shelf…';
+        input.setAttribute('aria-label', 'New shelf name');
+        var add = document.createElement('button');
+        add.type = 'submit';
+        add.className = 'text-btn';
+        add.textContent = 'Add';
+        form.appendChild(input);
+        form.appendChild(add);
+        form.addEventListener('submit', function (e) {
+            e.preventDefault();
+            var name = input.value.trim();
+            if (!name) return;
+            var existing = shelves.find(function (s) { return s.name.toLowerCase() === name.toLowerCase(); });
+            var got = existing ? Promise.resolve(existing) : api('POST', 'shelves', { name: name });
+            got.then(function (s) {
+                if (!existing) {
+                    shelves.push({ id: s.id, name: s.name, exam_count: 0 });
+                    addChip(s);
+                }
+                return saveExamShelves(popExam, shelvesOf[popExam].filter(function (id) { return id !== s.id; }).concat([s.id]));
+            }).catch(fail);
+        });
+        pop.appendChild(form);
+    }
+
+    // A shelf made from a popover gets its chip without a reload, so the popover stays open.
+    function addChip(s) {
+        var nav = document.getElementById('shelves-nav');
+        var chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'chip';
+        chip.dataset.shelf = s.id;
+        chip.innerHTML = '<span class="count"></span>';
+        chip.insertBefore(document.createTextNode(s.name + ' '), chip.firstChild);
+        chip.addEventListener('click', function () { setFilter(s.id); });
+        var unshelved = nav.querySelector('.chip[data-shelf="none"]');
+        if (!unshelved) {
+            unshelved = document.createElement('button');
+            unshelved.type = 'button';
+            unshelved.className = 'chip';
+            unshelved.dataset.shelf = 'none';
+            unshelved.innerHTML = 'Unshelved <span class="count"></span>';
+            unshelved.addEventListener('click', function () { setFilter('none'); });
+            nav.insertBefore(unshelved, newBtn);
+        }
+        nav.insertBefore(chip, unshelved);
+    }
+
+    function closePopover() { pop.hidden = true; popExam = null; }
+    document.querySelectorAll('.shelf-btn').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            var id = Number(btn.closest('.exam-row').dataset.exam);
+            if (popExam === id) return closePopover();
+            popExam = id;
+            renderPopover();
+            pop.hidden = false;
+            var r = btn.getBoundingClientRect();
+            var left = Math.max(8, Math.min(r.right - pop.offsetWidth, window.innerWidth - pop.offsetWidth - 8));
+            pop.style.left = (left + window.scrollX) + 'px';
+            pop.style.top = (r.bottom + window.scrollY + 4) + 'px';
+        });
+    });
+    document.addEventListener('mousedown', function (e) {
+        if (!pop.hidden && !pop.contains(e.target) && !e.target.closest('.shelf-btn')) closePopover();
+    });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closePopover(); });
+
+    try { var saved = JSON.parse(localStorage.getItem(SHELF_KEY)); if (saved != null) filter = saved; } catch (e) {}
+    render();
+})();
 </script>
 {% endif %}
 {% endblock %}

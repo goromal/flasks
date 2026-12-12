@@ -132,5 +132,70 @@ class Misc(ApiBase):
         self.assertTrue(all({"id", "title", "exam_type"} <= set(e) for e in exams))
 
 
+class Progress(ApiBase):
+    def setUp(self):
+        super().setUp()
+        self.exam_id = self.create(title="SA", exam_type="short_answer",
+                                   questions=["Q1?", "Q2?"]).get_json()["id"]
+        self.url = f"/tester/exam/{self.exam_id}/progress"
+
+    def test_save_restore_and_overwrite(self):
+        self.assertIsNone(self.client.get(self.url).get_json()["draft"])
+        state = {"fields": {"answer_0": "half an ans"}}
+        r = self.client.put(self.url, json=state)
+        self.assertEqual(r.status_code, 200)
+        draft = self.client.get(self.url).get_json()["draft"]
+        self.assertEqual(draft["state"], state)
+        self.client.put(self.url, json={"fields": {"answer_0": "x", "answer_1": "y"}})
+        self.assertEqual(self.client.get(self.url).get_json()["draft"]["state"]["fields"]["answer_1"], "y")
+        page = self.client.get(f"/tester/exam/{self.exam_id}/take").get_data(as_text=True)
+        self.assertIn('"answer_1": "y"', page)
+        self.assertIn("Resume", self.client.get("/tester/").get_data(as_text=True))
+
+    def test_submit_and_discard_clear_draft(self):
+        self.client.put(self.url, json={"fields": {}})
+        self.submit(self.exam_id, answers=["a", "b"], grades=[{"score": 1}, {"score": 0}])
+        self.assertIsNone(self.client.get(self.url).get_json()["draft"])
+        self.client.put(self.url, json={"fields": {}})
+        self.client.delete(self.url)
+        self.assertIsNone(self.client.get(self.url).get_json()["draft"])
+
+    def test_bad_body_and_unknown_exam(self):
+        self.assertEqual(self.client.put(self.url, json=[1]).status_code, 400)
+        self.assertEqual(self.client.put("/tester/exam/99999/progress", json={}).status_code, 404)
+
+
+class Shelves(ApiBase):
+    def shelf(self, name):
+        return self.client.post("/tester/shelves", json={"name": name})
+
+    def test_crud_and_membership(self):
+        exam_id = self.create(title="P", exam_type="rote", text="a.\nb.").get_json()["id"]
+        a = self.shelf("Bio-A").get_json()
+        b = self.shelf("Bio-B").get_json()
+        self.assertEqual(self.shelf("bio-a").status_code, 409)
+
+        r = self.client.put(f"/tester/exam/{exam_id}/shelves", json={"shelf_ids": [a["id"], b["id"], a["id"]]})
+        self.assertEqual(r.get_json()["shelf_ids"], sorted([a["id"], b["id"]]))
+        self.assertEqual(self.client.put(f"/tester/exam/{exam_id}/shelves",
+                                         json={"shelf_ids": [99999]}).status_code, 404)
+
+        counts = {s["name"]: s["exam_count"] for s in self.client.get("/tester/shelves").get_json()["shelves"]}
+        self.assertEqual((counts["Bio-A"], counts["Bio-B"]), (1, 1))
+
+        self.assertEqual(self.client.patch(f"/tester/shelves/{a['id']}", json={"name": "Bio-B"}).status_code, 409)
+        self.assertEqual(self.client.patch(f"/tester/shelves/{a['id']}", json={"name": "Bio-C"}).status_code, 200)
+        self.client.delete(f"/tester/shelves/{b['id']}")
+        names = [s["name"] for s in self.client.get("/tester/shelves").get_json()["shelves"]]
+        self.assertIn("Bio-C", names)
+        self.assertNotIn("Bio-B", names)
+        self.assertIn("Bio-C", self.client.get("/tester/").get_data(as_text=True))
+
+        # Deleting the exam drops its shelf membership.
+        self.client.post(f"/tester/exam/{exam_id}/delete")
+        counts = {s["name"]: s["exam_count"] for s in self.client.get("/tester/shelves").get_json()["shelves"]}
+        self.assertEqual(counts["Bio-C"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
