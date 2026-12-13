@@ -34,7 +34,7 @@
     {{ questions | length }} questions — write a short answer for each. Your responses will be AI-graded on submission.
 </p>
 
-<form method="post" action="{{ urlroot }}exam/{{ exam.id }}/submit">
+<form method="post" action="{{ urlroot }}exam/{{ exam.id }}/submit" id="exam-form">
     {% for q in questions %}
     <div class="question-card">
         <div class="question-num">Question {{ loop.index }} of {{ questions | length }}</div>
@@ -48,5 +48,6 @@
         <a href="{{ urlroot }}" class="btn btn-secondary">Cancel</a>
         <span style="color:#888; font-size:0.82em; margin-left:4px;">This will make one API call to Claude.</span>
     </div>
+    {% include "_progress.html" %}
 </form>
 {% endblock %}

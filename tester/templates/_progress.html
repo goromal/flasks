@@ -1,0 +1,100 @@
+{# Save/restore an in-progress attempt. Include inside #exam-form, after the
+   answer fields. Saves every answer_* field (plus the rote chunk size) to the
+   server, so a draft survives closing the tab or switching devices. #}
+<div class="progress-bar">
+    <button type="button" class="btn btn-outline" id="save-progress" title="Save progress (Ctrl+S)">Save progress</button>
+    <button type="button" class="btn-link" id="discard-progress" {% if not draft %}hidden{% endif %}>Discard saved progress</button>
+    <span class="progress-status" id="progress-status">
+        {% if draft %}Resumed progress saved {{ draft.saved_at }}{% endif %}
+    </span>
+</div>
+<style>
+    [hidden] { display: none !important; }
+    .progress-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+    .progress-status { color: #777; font-size: 0.82em; }
+    .progress-status.dirty { color: #b45309; }
+    .progress-status.error { color: #c0392b; }
+    .btn-link { background: none; border: none; color: #888; font-size: 0.82em; cursor: pointer; text-decoration: underline; padding: 0; }
+    .btn-link:hover { color: #c0392b; }
+</style>
+<script>
+(function () {
+    const form = document.getElementById('exam-form');
+    const url = '{{ urlroot }}exam/{{ exam.id }}/progress';
+    const draft = {{ draft | tojson }};
+    const status = document.getElementById('progress-status');
+    const discardBtn = document.getElementById('discard-progress');
+    let dirty = false, submitting = false;
+
+    function setStatus(text, cls) {
+        status.textContent = text;
+        status.className = 'progress-status' + (cls ? ' ' + cls : '');
+    }
+
+    function collect() {
+        const fields = {};
+        for (const el of form.elements) {
+            if (!el.name || !el.name.startsWith('answer_')) continue;
+            if (el.type === 'radio') { if (el.checked) fields[el.name] = el.value; }
+            else if (el.value) fields[el.name] = el.value;
+        }
+        const state = { fields };
+        const slider = document.getElementById('chunk-slider');
+        if (slider) state.chunk_size = parseInt(slider.value);
+        return state;
+    }
+
+    function restore(state) {
+        const slider = document.getElementById('chunk-slider');
+        // Rote blanks are a deterministic function of the chunk size, so restoring
+        // the size first recreates the same answer_N inputs the draft was taken from.
+        if (slider && state.chunk_size) { slider.value = state.chunk_size; rebuild(); }
+        for (const [name, value] of Object.entries(state.fields || {})) {
+            const el = form.elements.namedItem(name);
+            if (el) el.value = value;  // RadioNodeList.value checks the matching radio
+        }
+    }
+
+    async function save() {
+        setStatus('Saving…');
+        try {
+            const r = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                         body: JSON.stringify(collect()) });
+            if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
+            const { saved_at } = await r.json();
+            dirty = false;
+            discardBtn.hidden = false;
+            setStatus('Progress saved ' + saved_at);
+        } catch (e) {
+            setStatus('Save failed: ' + e.message, 'error');
+        }
+    }
+
+    async function discard() {
+        if (!confirm('Discard your saved progress and start over?')) return;
+        try {
+            await fetch(url, { method: 'DELETE' });
+            dirty = false;
+            location.reload();
+        } catch (e) {
+            setStatus('Discard failed: ' + e.message, 'error');
+        }
+    }
+
+    // Deferred: the rote page defines rebuild() in a script after this include.
+    if (draft) document.addEventListener('DOMContentLoaded', () => restore(draft.state));
+
+    document.getElementById('save-progress').addEventListener('click', save);
+    discardBtn.addEventListener('click', discard);
+    const markDirty = () => { dirty = true; setStatus('Unsaved changes', 'dirty'); };
+    form.addEventListener('input', markDirty);
+    form.addEventListener('change', markDirty);
+    form.addEventListener('submit', () => { submitting = true; });
+    document.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); }
+    });
+    window.addEventListener('beforeunload', (e) => {
+        if (dirty && !submitting) { e.preventDefault(); e.returnValue = ''; }
+    });
+})();
+</script>

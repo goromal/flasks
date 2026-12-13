@@ -79,6 +79,26 @@ def init_db():
             details  TEXT    NOT NULL DEFAULT '[]',
             FOREIGN KEY (exam_id) REFERENCES exams (id)
         );
+        -- One saved in-progress attempt per exam; cleared when the exam is submitted.
+        CREATE TABLE IF NOT EXISTS drafts (
+            exam_id  INTEGER PRIMARY KEY,
+            saved_at TEXT    NOT NULL,
+            state    TEXT    NOT NULL DEFAULT '{}',
+            FOREIGN KEY (exam_id) REFERENCES exams (id)
+        );
+        -- Shelves are many-to-many, like folio's library shelves.
+        CREATE TABLE IF NOT EXISTS shelves (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            name       TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+            created_at TEXT    NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS exam_shelves (
+            exam_id  INTEGER NOT NULL,
+            shelf_id INTEGER NOT NULL,
+            PRIMARY KEY (exam_id, shelf_id),
+            FOREIGN KEY (exam_id) REFERENCES exams (id),
+            FOREIGN KEY (shelf_id) REFERENCES shelves (id)
+        );
     """)
     db.commit()
     db.close()
@@ -157,6 +177,7 @@ def index():
             "SELECT score, taken_at FROM results WHERE exam_id = ? ORDER BY taken_at DESC LIMIT 1",
             (e["id"],),
         ).fetchone()
+        draft = db.execute("SELECT saved_at FROM drafts WHERE exam_id = ?", (e["id"],)).fetchone()
         exam_list.append({
             "id": e["id"],
             "title": e["title"],
@@ -164,9 +185,12 @@ def index():
             "created_at": e["created_at"],
             "last_score": round(last["score"] * 100) if last else None,
             "last_taken": last["taken_at"] if last else None,
+            "draft_saved_at": draft["saved_at"] if draft else None,
+            "shelf_ids": _exam_shelf_ids(db, e["id"]),
         })
+    shelves = _list_shelves(db)
     db.close()
-    return flask.render_template("index.html", urlroot=urlroot, exams=exam_list)
+    return flask.render_template("index.html", urlroot=urlroot, exams=exam_list, shelves=shelves)
 
 
 @bp.route("/create", methods=["GET", "POST"])
@@ -439,6 +463,8 @@ def _create_ai_exam(title, exam_type):
 def delete_exam(exam_id):
     db = get_db()
     db.execute("DELETE FROM results WHERE exam_id = ?", (exam_id,))
+    db.execute("DELETE FROM drafts WHERE exam_id = ?", (exam_id,))
+    db.execute("DELETE FROM exam_shelves WHERE exam_id = ?", (exam_id,))
     db.execute("DELETE FROM exams WHERE id = ?", (exam_id,))
     db.commit()
     db.close()
@@ -457,6 +483,7 @@ def take_exam(exam_id):
 
     exam = dict(exam)
     content = json.loads(exam["content"])
+    draft = _get_draft(exam_id)
 
     if exam["exam_type"] == "rote":
         atoms = content.get("atoms") or content.get("chunks", [])
@@ -464,6 +491,7 @@ def take_exam(exam_id):
             "take_rote.html",
             urlroot=urlroot,
             exam=exam,
+            draft=draft,
             atoms_json=json.dumps(atoms),
             atom_count=len(atoms),
         )
@@ -472,6 +500,7 @@ def take_exam(exam_id):
             "take_mc.html",
             urlroot=urlroot,
             exam=exam,
+            draft=draft,
             questions=content["questions"],
         )
     else:  # short_answer
@@ -479,8 +508,150 @@ def take_exam(exam_id):
             "take_sa.html",
             urlroot=urlroot,
             exam=exam,
+            draft=draft,
             questions=content["questions"],
         )
+
+
+# ── Saved progress ────────────────────────────────────────────────────────────
+# A draft is the take page's form state ({"fields": {name: value}, "chunk_size": n}),
+# stored opaquely and handed back to the same page to restore.
+
+def _get_draft(exam_id):
+    db = get_db()
+    row = db.execute("SELECT saved_at, state FROM drafts WHERE exam_id = ?", (exam_id,)).fetchone()
+    db.close()
+    if not row:
+        return None
+    return {"saved_at": row["saved_at"], "state": json.loads(row["state"])}
+
+
+def _clear_draft(exam_id):
+    db = get_db()
+    db.execute("DELETE FROM drafts WHERE exam_id = ?", (exam_id,))
+    db.commit()
+    db.close()
+
+
+@bp.route("/exam/<int:exam_id>/progress", methods=["GET"])
+def get_progress(exam_id):
+    _api_exam(exam_id)
+    return flask.jsonify({"draft": _get_draft(exam_id)})
+
+
+@bp.route("/exam/<int:exam_id>/progress", methods=["PUT"])
+def save_progress(exam_id):
+    _api_exam(exam_id)
+    state = flask.request.get_json(silent=True)
+    if not isinstance(state, dict):
+        raise ApiError("JSON object body required")
+    saved_at = now_str()
+    db = get_db()
+    db.execute(
+        "INSERT INTO drafts (exam_id, saved_at, state) VALUES (?,?,?) "
+        "ON CONFLICT(exam_id) DO UPDATE SET saved_at = excluded.saved_at, state = excluded.state",
+        (exam_id, saved_at, json.dumps(state)),
+    )
+    db.commit()
+    db.close()
+    return flask.jsonify({"saved_at": saved_at})
+
+
+@bp.route("/exam/<int:exam_id>/progress", methods=["DELETE"])
+def discard_progress(exam_id):
+    _clear_draft(exam_id)
+    return flask.jsonify({"ok": True})
+
+
+# ── Shelves ───────────────────────────────────────────────────────────────────
+
+def _list_shelves(db):
+    rows = db.execute(
+        "SELECT s.id, s.name, COUNT(es.exam_id) AS exam_count FROM shelves s "
+        "LEFT JOIN exam_shelves es ON es.shelf_id = s.id "
+        "GROUP BY s.id ORDER BY s.name COLLATE NOCASE").fetchall()
+    return [dict(r) for r in rows]
+
+
+def _exam_shelf_ids(db, exam_id):
+    return [r["shelf_id"] for r in db.execute(
+        "SELECT shelf_id FROM exam_shelves WHERE exam_id = ? ORDER BY shelf_id", (exam_id,))]
+
+
+def _shelf_name(data):
+    name = (data.get("name") or "").strip() if isinstance(data, dict) else ""
+    if not name:
+        raise ApiError("name required")
+    return name
+
+
+@bp.route("/shelves", methods=["GET"])
+def list_shelves():
+    db = get_db()
+    shelves = _list_shelves(db)
+    db.close()
+    return flask.jsonify({"shelves": shelves})
+
+
+@bp.route("/shelves", methods=["POST"])
+def create_shelf():
+    name = _shelf_name(flask.request.get_json(silent=True))
+    db = get_db()
+    try:
+        cur = db.execute("INSERT INTO shelves (name, created_at) VALUES (?,?)", (name, now_str()))
+        db.commit()
+    except sqlite3.IntegrityError:
+        raise ApiError("A shelf with that name already exists.", 409)
+    finally:
+        db.close()
+    return flask.jsonify({"id": cur.lastrowid, "name": name, "exam_count": 0}), 201
+
+
+@bp.route("/shelves/<int:shelf_id>", methods=["PATCH"])
+def rename_shelf(shelf_id):
+    name = _shelf_name(flask.request.get_json(silent=True))
+    db = get_db()
+    try:
+        cur = db.execute("UPDATE shelves SET name = ? WHERE id = ?", (name, shelf_id))
+        db.commit()
+    except sqlite3.IntegrityError:
+        raise ApiError("A shelf with that name already exists.", 409)
+    finally:
+        db.close()
+    if cur.rowcount == 0:
+        raise ApiError("shelf not found", 404)
+    return flask.jsonify({"id": shelf_id, "name": name})
+
+
+@bp.route("/shelves/<int:shelf_id>", methods=["DELETE"])
+def delete_shelf(shelf_id):
+    db = get_db()
+    db.execute("DELETE FROM exam_shelves WHERE shelf_id = ?", (shelf_id,))
+    db.execute("DELETE FROM shelves WHERE id = ?", (shelf_id,))
+    db.commit()
+    db.close()
+    return flask.jsonify({"ok": True})
+
+
+@bp.route("/exam/<int:exam_id>/shelves", methods=["PUT"])
+def set_exam_shelves(exam_id):
+    _api_exam(exam_id)
+    data = flask.request.get_json(silent=True)
+    ids = data.get("shelf_ids") if isinstance(data, dict) else None
+    if not (isinstance(ids, list) and all(type(i) is int for i in ids)):
+        raise ApiError("shelf_ids must be a list of integers")
+    db = get_db()
+    known = {r["id"] for r in db.execute("SELECT id FROM shelves")}
+    if not set(ids) <= known:
+        db.close()
+        raise ApiError("unknown shelf id", 404)
+    db.execute("DELETE FROM exam_shelves WHERE exam_id = ?", (exam_id,))
+    db.executemany("INSERT INTO exam_shelves (exam_id, shelf_id) VALUES (?,?)",
+                   [(exam_id, i) for i in set(ids)])
+    db.commit()
+    shelf_ids = _exam_shelf_ids(db, exam_id)
+    db.close()
+    return flask.jsonify({"shelf_ids": shelf_ids})
 
 
 @bp.route("/exam/<int:exam_id>/passage")
@@ -524,6 +695,7 @@ def submit_exam(exam_id):
     if result_id is None:
         return flask.redirect(flask.url_for(url_for_prefix + "take_exam", exam_id=exam_id))
 
+    _clear_draft(exam_id)
     return flask.redirect(flask.url_for(url_for_prefix + "result", result_id=result_id))
 
 
@@ -862,6 +1034,7 @@ def api_submit_exam(exam_id):
         except Exception as exc:
             raise ApiError(f"AI grading failed: {exc}", 502)
 
+    _clear_draft(exam_id)
     return flask.jsonify(_api_result(result_id)), 201
 
 
