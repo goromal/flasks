@@ -111,9 +111,11 @@
       const kill = el('button', { type: 'button', textContent: 'Kill' });
       kill.addEventListener('click', async () => {
         kill.disabled = true;
-        try { await api('/sessions/' + encodeURIComponent(s.name), { method: 'DELETE' }); } catch { /* refresh anyway */ }
-        if (store.get(SESSION_KEY) === s.name) store.del(SESSION_KEY);
-        pickerView();
+        try {
+          await api('/sessions/' + encodeURIComponent(s.name), { method: 'DELETE' });
+          if (store.get(SESSION_KEY) === s.name) store.del(SESSION_KEY);
+          pickerView();
+        } catch { pickerView('Could not close session. Please try again.'); }
       });
       list.append(el('div', { className: 'agent-row' }, el('code', { textContent: s.name }), open, kill));
     });
@@ -129,9 +131,16 @@
     const close = el('button', { type: 'button', textContent: 'Close session' });
     close.addEventListener('click', async () => {
       close.disabled = true;
-      try { await api('/sessions/' + encodeURIComponent(name), { method: 'DELETE' }); } catch { /* fall through */ }
-      store.del(SESSION_KEY);
-      pickerView();
+      try {
+        await api('/sessions/' + encodeURIComponent(name), { method: 'DELETE' });
+        store.del(SESSION_KEY);
+        pickerView();
+      } catch {
+        close.disabled = false;
+        const oldError = body.querySelector('.agent-error');
+        if (oldError) oldError.remove();
+        body.querySelector('.agent-bar').after(el('p', { className: 'agent-error', textContent: 'Could not close session. Please try again.' }));
+      }
     });
     const frame = el('iframe', { className: 'agent-frame', title: 'Agent terminal', src: base + '/terminal/?arg=' + encodeURIComponent(name) });
     // Key bar + touch controls (shared flasks/shared/agent_terminal.js).

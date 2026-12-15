@@ -111,6 +111,24 @@ class AgentSessionsTest(unittest.TestCase):
             self.assertFalse(os.path.exists(record))
             mgr.kill(name)  # no record left: still fine
 
+    def test_kill_failure_keeps_restore_record_and_workdir(self):
+        mgr = self._mgr()
+        name = "budget-agent--claude--0123abcd"
+        workdir = mgr._workdir("0123abcd")
+        os.makedirs(workdir)
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HOME": home}):
+            record = os.path.join(home, ".local", "state", "agent-sessions",
+                                  "budget-agent", name + ".json")
+            os.makedirs(os.path.dirname(record))
+            with open(record, "w") as handle:
+                handle.write("{}")
+            with mock.patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, "tmux")):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    mgr.kill(name)
+            self.assertTrue(os.path.exists(record))
+            self.assertTrue(os.path.isdir(workdir))
+
     def test_kill_rejects_bad_and_foreign_names(self):
         subprocess.run = self._fake_run()
         mgr = self._mgr()
