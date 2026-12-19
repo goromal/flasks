@@ -219,7 +219,7 @@ def test_composite_clamps_a_scaled_rect_into_the_scaled_image(tmp_path):
     # A rect flush against the right/bottom edge must not paste out of bounds
     # after rounding. Odd dimensions halve to .5, where round() goes to even:
     # 201 -> 100, 161 -> 80, so the rect's own rounding would overshoot by a
-    # pixel if _scale_rect did not clamp.
+    # pixel if scale_rect did not clamp.
     src = _src(tmp_path, (201, 161), (10, 20, 30))
     patch = _png((64, 64), (1, 2, 3))
     out = crop.composite(src, {"x": 137, "y": 97, "w": 64, "h": 64},

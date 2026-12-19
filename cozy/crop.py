@@ -122,7 +122,7 @@ def stage(input_dir, src_path, rect, max_bytes=0):
     return fit.stage(input_dir, res, CROP_SUBDIR), res
 
 
-def _scale_rect(rect, scale, size):
+def scale_rect(rect, scale, size):
     """Map a rect into an image scaled by `scale`, clamped to its bounds.
 
     Origins are rounded, so placement can slip by a single pixel against an
@@ -160,7 +160,7 @@ def composite(src_path, rect, edited_bytes, scale=1.0):
             base = base.resize((max(int(round(base.width * scale)), 1),
                                 max(int(round(base.height * scale)), 1)),
                                Image.LANCZOS)
-            rect = _scale_rect(rect, scale, base.size)
+            rect = scale_rect(rect, scale, base.size)
         x, y, w, h = rect["x"], rect["y"], rect["w"], rect["h"]
         with Image.open(io.BytesIO(edited_bytes)) as edited:
             patch = edited.convert("RGB")

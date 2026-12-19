@@ -542,7 +542,8 @@ def test_job_definition_covers_pending_running_and_finished(tmp_path):
     spec = {"workflow": "edit", "kind": "edit", "prompt": "p", "width": 1,
             "height": 2, "basename": "n", "image": "",
             "remote_image": {"host": "h", "path": "/x.png"},
-            "rect": {"x": 0, "y": 0, "w": 8, "h": 8}, "eta_pixels": 5}
+            "rect": {"x": 0, "y": 0, "w": 8, "h": 8}, "regions": None,
+            "eta_pixels": 5}
     jid = store.add_job(spec)
     want = {k: v for k, v in spec.items() if k != "eta_pixels"}
     assert store.job_definition(jid) == want
@@ -551,3 +552,64 @@ def test_job_definition_covers_pending_running_and_finished(tmp_path):
     store.finish_current("success")
     assert store.job_definition(jid) == want
     assert store.job_definition("nope") is None
+
+
+def _chain_job(**kw):
+    job = {"workflow": "imggen", "kind": "edit", "image": "a.png",
+           "prompt": "main",
+           "regions": [{"x": 0, "y": 0, "w": 64, "h": 64, "prompt": "red"},
+                       {"x": 128, "y": 96, "w": 64, "h": 64, "prompt": ""}]}
+    job.update(kw)
+    return job
+
+
+def test_multi_region_queue_job_chains_one_pass_per_region(tmp_path):
+    (tmp_path / "a.png").write_bytes(_png((200, 160), (10, 20, 30)))
+    prompts = []
+
+    def load_patch(path, prompt, w, h, image=None, basename=None):
+        prompts.append(prompt)
+        return ({"prompt": prompt}, 400, 800)
+
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None,
+                on_events=None, on_output=None):
+        on_progress(100)
+        return _png((32, 32), {"red": (255, 0, 0), "main": (0, 0, 255)}[graph["prompt"]])
+
+    store, sched = _make_bounded(tmp_path, execute, 0, load_patch)
+    store.add_job(_chain_job(basename="multi"))
+    _drain(sched)
+    res = store.read()["results"][0]
+    assert res["status"] == "success", res
+    assert prompts == ["red", "main"]
+    with Image.open(store.image_path(res["id"])) as im:
+        assert im.size == (200, 160)
+        assert im.getpixel((10, 10)) == (255, 0, 0)
+        assert im.getpixel((150, 120)) == (0, 0, 255)
+        assert im.getpixel((100, 80)) == (10, 20, 30)
+    # The composite is the re-feedable result; there is no single model crop.
+    assert res["output_ref"].startswith("multi-")
+    assert not os.path.exists(store.crop_image_path(res["id"]))
+    # ETA history learns each pass on its own.
+    hist = eta.load_history(str(tmp_path))
+    assert [h["pixels"] for h in hist] == [64 * 64, 64 * 64]
+
+
+def test_cancel_during_a_multi_region_job_skips_the_remaining_passes(tmp_path):
+    (tmp_path / "a.png").write_bytes(_png((200, 160), (10, 20, 30)))
+    holder = {"calls": 0}
+
+    def execute(client, graph, cid, on_progress=None, on_prompt_id=None,
+                on_events=None, on_output=None):
+        holder["calls"] += 1
+        on_prompt_id("pid-%d" % holder["calls"])
+        holder["sched"].cancel(holder["jid"])
+        return _png((32, 32), (1, 2, 3))
+
+    store, sched, client = _make_cancel(tmp_path, execute)
+    holder["sched"] = sched
+    holder["jid"] = store.add_job(_chain_job())
+    _drain(sched)
+    res = store.read()["results"][0]
+    assert res["status"] == "cancelled"
+    assert holder["calls"] == 1

@@ -26,6 +26,7 @@ import heif
 import image_refs
 import image_size
 import queue_store
+import regions as regions_mod
 from queue_store import stage_remote_image
 import runner
 import video_judge
@@ -288,10 +289,16 @@ def create_app(store, workflows, workflow_dir, username, subdomain="/cozy",
         image = data.get("image", "") or ""
         remote = data.get("remote_image") or None
         rect = None
+        regions = None
+        run_prompt = None
         eta_pixels = None
         source_path = None
         staged_path = None
         if workflow_kinds.get(wf) == "edit":
+            try:
+                regions = regions_mod.parse(data.get("regions"))
+            except ValueError:
+                return flask.jsonify({"error": "invalid regions"}), 400
             if remote:
                 rhost = (remote.get("host") or "").strip()
                 rpath = remote.get("path") or ""
@@ -306,14 +313,19 @@ def create_app(store, workflows, workflow_dir, username, subdomain="/cozy",
             if not source_path:
                 return flask.jsonify({"error": "valid input image required"}), 400
             dims = image_size.image_size(source_path)
-            if data.get("rect"):
-                if dims is None:
-                    return flask.jsonify({"error": "cannot read input image"}), 400
-                try:
+            if (regions or data.get("rect")) and dims is None:
+                return flask.jsonify({"error": "cannot read input image"}), 400
+            try:
+                if regions:
+                    rect, run_prompt, regions = regions_mod.resolve(
+                        regions, prompt, dims[0], dims[1])
+                elif data.get("rect"):
                     rect = crop.normalize_rect(data["rect"], dims[0], dims[1])
-                except ValueError:
-                    return flask.jsonify({"error": "invalid crop region"}), 400
-            if rect:
+            except ValueError:
+                return flask.jsonify({"error": "invalid crop region"}), 400
+            if regions_mod.is_chain(regions):
+                eta_pixels = sum(regions_mod.eta_parts(regions))
+            elif rect:
                 # The model sees only the crop, so it is also what ETA history
                 # should be keyed on -- otherwise cropped runs would drag the
                 # whole-image estimates for this workflow down with them.
@@ -334,7 +346,10 @@ def create_app(store, workflows, workflow_dir, username, subdomain="/cozy",
         res = None
         fit_from = None
         try:
-            if rect:
+            if regions_mod.is_chain(regions):
+                # Each pass stages its own crop when it runs; see regions.run.
+                pass
+            elif rect:
                 image, res = crop.stage(input_dir, source_path, rect,
                                         max_input_bytes)
                 staged_path = os.path.join(input_dir, image)
@@ -359,7 +374,10 @@ def create_app(store, workflows, workflow_dir, username, subdomain="/cozy",
         if not store.start(wf, path, prompt, width, height, image,
                            eta_pixels=eta_pixels, source_path=source_path,
                            rect=rect, staged_path=staged_path,
-                           basename=basename, fit=fit_info):
+                           basename=basename, fit=fit_info, regions=regions,
+                           run_prompt=run_prompt,
+                           max_input_bytes=max_input_bytes,
+                           input_dir=input_dir):
             # Nothing will consume the file we just staged.
             if staged_path:
                 try:
@@ -377,8 +395,9 @@ def create_app(store, workflows, workflow_dir, username, subdomain="/cozy",
         eta_secs = None
         if job.get("status") == "running":
             history = eta.load_history(store.state_dir)
-            hist_total = eta.predict(history, state.get("workflow"),
-                                     job.get("record_pixels") or 0)
+            hist_total = eta.predict_job(history, state.get("workflow"),
+                                         job.get("record_pixels") or 0,
+                                         job.get("record_parts"))
             eta_secs = eta.blend(hist_total, eta.seconds_since(job.get("started_at")),
                                  job.get("progress", 0))
         return flask.jsonify({
@@ -666,9 +685,15 @@ def create_app(store, workflows, workflow_dir, username, subdomain="/cozy",
         image = data.get("image", "") or ""
         remote = data.get("remote_image") or None
         rect = None
+        regions = None
         eta_pixels = None
+        eta_parts = None
         kind = workflow_kinds.get(wf)
         if kind == "edit":
+            try:
+                regions = regions_mod.parse(data.get("regions"))
+            except ValueError:
+                return None, (flask.jsonify({"error": "invalid regions"}), 400)
             if remote:
                 # Remote images are staged (and their pixels measured) when the
                 # job runs; validate only that the path names an image here. The
@@ -683,14 +708,23 @@ def create_app(store, workflows, workflow_dir, username, subdomain="/cozy",
                 if not full:
                     return None, (flask.jsonify({"error": "valid input image required"}), 400)
                 dims = image_size.image_size(full)
-                if data.get("rect"):
-                    if dims is None:
-                        return None, (flask.jsonify({"error": "cannot read input image"}), 400)
-                    try:
+                if (regions or data.get("rect")) and dims is None:
+                    return None, (flask.jsonify({"error": "cannot read input image"}), 400)
+                try:
+                    if regions:
+                        # Normalised now so the queue shows the real sizes;
+                        # the run resolves again (idempotently) for the rect
+                        # and prompt a single region runs with.
+                        rect, _, regions = regions_mod.resolve(
+                            regions, data.get("prompt", ""), dims[0], dims[1])
+                    elif data.get("rect"):
                         rect = crop.normalize_rect(data["rect"], dims[0], dims[1])
-                    except ValueError:
-                        return None, (flask.jsonify({"error": "invalid crop region"}), 400)
-                if rect:
+                except ValueError:
+                    return None, (flask.jsonify({"error": "invalid crop region"}), 400)
+                if regions_mod.is_chain(regions):
+                    eta_parts = regions_mod.eta_parts(regions)
+                    eta_pixels = sum(eta_parts)
+                elif rect:
                     eta_pixels = rect["w"] * rect["h"]
                 else:
                     eta_pixels = dims[0] * dims[1] if dims else 0
@@ -698,7 +732,8 @@ def create_app(store, workflows, workflow_dir, username, subdomain="/cozy",
             eta_pixels = width * height
         return {"workflow": wf, "kind": kind, "prompt": data.get("prompt", ""),
                 "width": width, "height": height, "image": image,
-                "remote_image": remote, "rect": rect, "eta_pixels": eta_pixels,
+                "remote_image": remote, "rect": rect, "regions": regions,
+                "eta_pixels": eta_pixels, "eta_parts": eta_parts,
                 "basename": basename}, None
 
     @bp.route("/api/queue/add", methods=["POST"])
@@ -714,8 +749,9 @@ def create_app(store, workflows, workflow_dir, username, subdomain="/cozy",
         jid = queue_store.add_job(spec)
         history = eta.load_history(queue_store.state_dir)
         return flask.jsonify({"id": jid,
-                              "eta": eta.predict(history, spec["workflow"],
-                                                 spec["eta_pixels"] or 0)})
+                              "eta": eta.predict_job(history, spec["workflow"],
+                                                     spec["eta_pixels"] or 0,
+                                                     spec["eta_parts"])})
 
     @bp.route("/api/queue/remove", methods=["POST"])
     @flask_login.login_required
