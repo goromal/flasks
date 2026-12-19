@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 import crop
 import eta
+import regions as regions_mod
 import runner
 import workflows
 
@@ -72,7 +73,8 @@ class JobStore:
 
     def _default_state(self):
         return {"workflow": None, "prompt": "", "width": DEFAULT_W,
-                "height": DEFAULT_H, "image": "", "rect": None, "basename": "",
+                "height": DEFAULT_H, "image": "", "rect": None, "regions": None,
+                "basename": "",
                 "fit": None,
                 "job": _idle_job(), "prompt_db": None, "known_hosts": [],
                 "image_src": None, "source_path": None,
@@ -113,7 +115,9 @@ class JobStore:
                 return state
             finalized = False
             pid = job.get("prompt_id")
-            if pid:
+            # A multi-region chain cannot be finished from one prompt's
+            # output: the passes after it never ran.
+            if pid and not regions_mod.is_chain(state.get("regions")):
                 try:
                     img = runner.fetch_image(self.client, pid)
                     if img is not None:
@@ -183,30 +187,46 @@ class JobStore:
 
     def start(self, workflow_name, workflow_path, prompt, width, height,
               image="", eta_pixels=None, source_path=None, rect=None,
-              staged_path=None, basename=None, fit=None):
+              staged_path=None, basename=None, fit=None, regions=None,
+              run_prompt=None, max_input_bytes=0, input_dir=None):
+        """Start a job.
+
+        ``regions`` is the picker's region list as regions.resolve returned
+        it, persisted so a reload shows it again. With one region the job is
+        the ordinary crop -- ``rect`` and ``run_prompt``, the region's own
+        instruction, are what runs while ``prompt`` stays the main one the
+        page shows. With several it is a chain of cropped edits over
+        ``source_path``, staged under ``input_dir``; see regions.run.
+        """
+        chain = regions if regions_mod.is_chain(regions) else None
         with self._lock:
             if self._read_raw().get("job", {}).get("status") == "running":
                 return False
             if not self._run_lock.try_acquire():
                 return False
             try:
+                # A chain patches one graph per pass, but patching the first
+                # one now still rejects a broken workflow before anything runs.
                 graph, width, height = workflows.load_and_patch(
-                    workflow_path, prompt, width, height, image=image,
-                    basename=basename)
+                    workflow_path, run_prompt or prompt, width, height,
+                    image=image, basename=basename)
             except Exception:
                 self._run_lock.release()
                 raise
-            record_pixels = eta_pixels if eta_pixels is not None else width * height
+            parts = regions_mod.eta_parts(chain) if chain else None
+            record_pixels = (sum(parts) if parts else
+                             eta_pixels if eta_pixels is not None else width * height)
             client_id = uuid.uuid4().hex
             state = self._read_raw()
             state.update(workflow=workflow_name, prompt=prompt,
                          width=int(width), height=int(height), image=image,
-                         rect=rect, source_path=source_path,
+                         rect=rect, regions=regions, source_path=source_path,
                          basename=basename or "", fit=fit)
             state["job"] = {"status": "running", "prompt_id": None, "progress": 0,
                             "started_at": _now(), "finished_at": None,
                             "error": None, "client_id": client_id,
-                            "record_pixels": int(record_pixels)}
+                            "record_pixels": int(record_pixels),
+                            "record_parts": parts}
             for path in (self.image_path, self.crop_image_path):
                 try:
                     os.remove(path)
@@ -215,11 +235,18 @@ class JobStore:
             state["output"] = False
             state["crop_output"] = False
             self._write_state(state)
-            self._thread = threading.Thread(
-                target=self._run,
-                args=(graph, client_id, source_path, rect, staged_path,
-                      basename, _fit_scale(fit)),
-                daemon=True)
+            if chain:
+                self._thread = threading.Thread(
+                    target=self._run_regions,
+                    args=(workflow_path, prompt, client_id, source_path,
+                          chain, basename, input_dir, max_input_bytes),
+                    daemon=True)
+            else:
+                self._thread = threading.Thread(
+                    target=self._run,
+                    args=(graph, client_id, source_path, rect, staged_path,
+                          basename, _fit_scale(fit)),
+                    daemon=True)
             self._thread.start()
             return True
 
@@ -305,6 +332,41 @@ class JobStore:
                     pass
             self._run_lock.release()
 
+    def _run_regions(self, workflow_path, prompt, client_id, source_path,
+                     regions, basename, input_dir, max_input_bytes):
+        def run_pass(image, pass_prompt, on_progress):
+            graph, _, _ = workflows.load_and_patch(
+                workflow_path, pass_prompt, DEFAULT_W, DEFAULT_H, image=image,
+                basename=basename)
+            return runner.execute(self.client, graph, client_id,
+                                  on_progress=on_progress,
+                                  on_prompt_id=self._set_prompt_id)
+
+        try:
+            composited, fit_info, passes = regions_mod.run(
+                source_path, regions, prompt, input_dir, max_input_bytes,
+                run_pass, on_progress=self._set_progress)
+            with self._lock:
+                with open(self.image_path, "wb") as f:
+                    f.write(composited)
+                if self.output_dir:
+                    crop.save_composite(self.output_dir, source_path,
+                                        composited, basename)
+                state = self._read_raw()
+                state["job"].update(status="success", progress=100,
+                                    finished_at=_now(), error=None)
+                state["output"] = True
+                state["crop_output"] = False
+                state["fit"] = fit_info
+                self._write_state(state)
+                workflow = state.get("workflow")
+            for pixels, secs in passes:
+                eta.record_completion(self.state_dir, workflow, pixels, secs)
+        except Exception as e:  # noqa: BLE001 - surface any failure to the UI
+            self._fail(str(e))
+        finally:
+            self._run_lock.release()
+
     # -- clear ---------------------------------------------------------------
 
     def clear(self):
@@ -319,6 +381,7 @@ class JobStore:
             state["image"] = ""
             state["basename"] = ""
             state["rect"] = None
+            state["regions"] = None
             state["fit"] = None
             state["source_path"] = None
             # Clear resets the remote selections too (prompt DB and image

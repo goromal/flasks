@@ -15,6 +15,7 @@ import eta
 import fit
 import image_refs
 import image_size
+import regions as regions_mod
 import runner
 import workflows
 
@@ -149,7 +150,7 @@ class QueueStore:
         j = found[0]
         return {k: j.get(k) for k in ("workflow", "kind", "prompt", "width",
                                       "height", "basename", "image",
-                                      "remote_image", "rect")}
+                                      "remote_image", "rect", "regions")}
 
     # -- scheduler mutators --------------------------------------------------
 
@@ -284,13 +285,15 @@ class QueueStore:
         data = self.read()
 
         def pred(job):
-            return eta.predict(history, job.get("workflow"),
-                               job.get("eta_pixels") or 0)
+            return eta.predict_job(history, job.get("workflow"),
+                                   job.get("eta_pixels") or 0,
+                                   job.get("eta_parts"))
 
         jobs = [{"id": j["id"], "workflow": j.get("workflow"),
                  "prompt": j.get("prompt", ""), "kind": j.get("kind"),
                  "width": j.get("width"), "height": j.get("height"),
-                 "basename": j.get("basename"), "eta": pred(j)}
+                 "basename": j.get("basename"), "eta": pred(j),
+                 "regions": len(j.get("regions") or [])}
                 for j in data["jobs"]]
         current = None
         c = data.get("current")
@@ -474,6 +477,40 @@ class Scheduler:
             return rel + image_refs.OUTPUT_SUFFIX
         return None
 
+    def _run_chain(self, job, source_path, chain):
+        """A multi-region job: one cropped edit per region over a working
+        copy, finished like any other result. See regions.run."""
+        path = os.path.join(self.workflow_dir, job["workflow"] + ".api.json")
+        basename = job.get("basename") or None
+
+        def run_pass(image, prompt, on_progress):
+            graph, _, _ = self._load_patch(
+                path, prompt, job.get("width", 400), job.get("height", 800),
+                image=image, basename=basename)
+            return self._execute(self.client, graph, uuid.uuid4().hex,
+                                 on_progress=on_progress,
+                                 on_prompt_id=self._on_prompt_id,
+                                 on_events=self._on_events)
+
+        composited, fit_info, passes = regions_mod.run(
+            source_path, chain, job.get("prompt", ""), self.input_dir,
+            self.max_input_bytes, run_pass,
+            cancelled=self.store.current_cancel_requested,
+            on_progress=self.store.set_current_progress)
+        with open(self.store.image_path(job["id"]), "wb") as f:
+            f.write(composited)
+        output_ref = None
+        if self.output_dir:
+            output_ref = crop.save_composite(
+                self.output_dir, source_path, composited,
+                basename) + image_refs.OUTPUT_SUFFIX
+        self.store.finish_current(
+            "success", output="queue/" + job["id"] + ".png", fit=fit_info,
+            output_ref=output_ref)
+        for pixels, secs in passes:
+            eta.record_completion(self.store.state_dir, job["workflow"],
+                                  pixels, secs)
+
     def _run_job(self, job):
         staged_path = None
         try:
@@ -493,6 +530,8 @@ class Scheduler:
             # true of the size ceiling, which additionally cannot be applied at
             # add time because the bytes do not exist yet.
             rect = job.get("rect")
+            regions = job.get("regions")
+            run_prompt = job.get("prompt", "")
             source_path = None
             dims = None
             res = None
@@ -507,7 +546,15 @@ class Scheduler:
                 if not source_path:
                     raise ValueError("valid input image required")
                 dims = image_size.image_size(source_path)
-                if rect:
+                if regions:
+                    if dims is None:
+                        raise ValueError("cannot read input image")
+                    rect, run_prompt, regions = regions_mod.resolve(
+                        regions, run_prompt, dims[0], dims[1])
+                    if regions_mod.is_chain(regions):
+                        self._run_chain(job, source_path, regions)
+                        return
+                elif rect:
                     # Only a crop needs dimensions; a whole image that
                     # image_size cannot parse is still perfectly loadable, and
                     # failing it here would reject inputs that work today.
@@ -536,7 +583,7 @@ class Scheduler:
             path = os.path.join(self.workflow_dir, job["workflow"] + ".api.json")
             basename = job.get("basename") or None
             graph, width, height = self._load_patch(
-                path, job.get("prompt", ""), job.get("width", 400),
+                path, run_prompt, job.get("width", 400),
                 job.get("height", 800), image=image, basename=basename)
             record_pixels = eta_pixels if eta_pixels is not None else width * height
             client_id = uuid.uuid4().hex

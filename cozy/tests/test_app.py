@@ -49,10 +49,13 @@ class FakeStore:
 
     def start(self, name, path, prompt, w, h, image="", eta_pixels=None,
               source_path=None, rect=None, staged_path=None, basename=None,
-              fit=None):
+              fit=None, regions=None, run_prompt=None, max_input_bytes=0,
+              input_dir=None):
         if self._running:
             return False
         self._running = True
+        self.started_regions = regions
+        self.started_run_prompt = run_prompt
         self.started = (name, prompt, w, h, image, eta_pixels)
         self.started_rect = rect
         self.started_source = source_path
@@ -1515,3 +1518,82 @@ def test_queue_status_drops_output_refs_whose_file_is_gone(queue_ctx):
     open(os.path.join(out_dir, "kept.png"), "wb").write(b"IMG")
     refs = [j["output_ref"] for j in c.get("/cozy/api/queue/status").get_json()["results"]]
     assert refs == ["kept.png [output]", None]
+
+
+def test_several_regions_start_a_chain_with_nothing_staged(tmp_path, monkeypatch):
+    c, indir = _edit_client(tmp_path, monkeypatch)
+    r = c.post("/cozy/api/generate", json={
+        "workflow": "edit", "prompt": "main", "image": "a.png",
+        "regions": [{"x": 13, "y": 27, "w": 100, "h": 100, "prompt": "hat"},
+                    {"x": 0, "y": 0, "w": 64, "h": 64}]})
+    assert r.status_code == 200
+    st = c._store
+    assert st.started_regions == [
+        {"x": 8, "y": 24, "w": 104, "h": 104, "prompt": "hat"},
+        {"x": 0, "y": 0, "w": 64, "h": 64, "prompt": ""}]
+    assert st.started_rect is None
+    # The main prompt is what the page keeps; each pass picks its own.
+    assert st.started[1] == "main"
+    # Passes stage their own crops at run time: the source goes in untouched.
+    assert st.started[4] == "a.png"
+    assert not (indir / "crop").exists()
+    assert st.started[5] == 104 * 104 + 64 * 64
+
+
+def test_one_region_runs_as_a_plain_crop_with_its_prompt(tmp_path, monkeypatch):
+    c, indir = _edit_client(tmp_path, monkeypatch)
+    r = c.post("/cozy/api/generate", json={
+        "workflow": "edit", "prompt": "main", "image": "a.png",
+        "regions": [{"x": 13, "y": 27, "w": 100, "h": 100, "prompt": "hat"}]})
+    assert r.status_code == 200
+    st = c._store
+    assert st.started_rect == {"x": 8, "y": 24, "w": 104, "h": 104}
+    assert st.started_run_prompt == "hat"
+    assert st.started[1] == "main"
+    assert st.started[4].startswith("crop")
+
+
+def test_malformed_regions_400(tmp_path, monkeypatch):
+    c, _ = _edit_client(tmp_path, monkeypatch)
+    r = c.post("/cozy/api/generate", json={
+        "workflow": "edit", "prompt": "x", "image": "a.png",
+        "regions": [{"x": 0, "y": 0}]})
+    assert r.status_code == 400
+    assert r.get_json()["error"] == "invalid regions"
+    r = c.post("/cozy/api/generate", json={
+        "workflow": "edit", "prompt": "x", "image": "a.png",
+        "regions": [{"x": 0, "y": 0, "w": 0, "h": 8}]})
+    assert r.status_code == 400
+
+
+def test_queue_add_with_regions_keeps_them_in_the_definition(tmp_path, monkeypatch):
+    monkeypatch.setattr(cozy, "_check_password", lambda pw: True)
+    import io as _io
+
+    from PIL import Image as _Image
+    buf = _io.BytesIO()
+    _Image.new("RGB", (200, 160), (10, 20, 30)).save(buf, "PNG")
+    (tmp_path / "a.png").write_bytes(buf.getvalue())
+    open(os.path.join(str(tmp_path), "edit.api.json"), "w").write("{}")
+    qs = queue_store.QueueStore(str(tmp_path / "q"))
+    sched = queue_store.Scheduler(
+        qs, client=object(), workflow_dir=str(tmp_path), workflow_kinds={},
+        input_dir=str(tmp_path), output_dir=str(tmp_path),
+        run_lock=runner.RunLock(), rest_gap=0)
+    app = cozy.create_app(username=USERNAME, store=FakeStore(), workflows=["edit"],
+                          workflow_dir=str(tmp_path), subdomain="/cozy",
+                          input_dir=str(tmp_path), output_dir=str(tmp_path),
+                          workflow_kinds={"edit": "edit"},
+                          queue_store=qs, scheduler=sched)
+    app.config["TESTING"] = True
+    app.config["WTF_CSRF_ENABLED"] = False
+    c = app.test_client()
+    _login(c)
+    regions = [{"x": 0, "y": 0, "w": 64, "h": 64, "prompt": "a"},
+               {"x": 64, "y": 64, "w": 64, "h": 64, "prompt": ""}]
+    jid = c.post("/cozy/api/queue/add", json={
+        "workflow": "edit", "prompt": "p", "image": "a.png",
+        "regions": regions}).get_json()["id"]
+    assert c.get("/cozy/api/queue/job?id=" + jid).get_json()["regions"] == regions
+    s = c.get("/cozy/api/queue/status").get_json()
+    assert s["jobs"][0]["regions"] == 2

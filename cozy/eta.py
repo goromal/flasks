@@ -112,6 +112,20 @@ def predict(history, workflow, pixels):
     return _mean(durations)
 
 
+
+def predict_job(history, workflow, pixels, parts=None):
+    """predict() for a job that may run as several passes.
+
+    ``parts`` is each pass's pixel count (a multi-region edit runs the model
+    once per region, and history records each pass on its own). None when the
+    job is a single run of ``pixels``, or when any pass has no estimate: a
+    partial sum would read as a confident, too-small number.
+    """
+    if not parts:
+        return predict(history, workflow, pixels)
+    preds = [predict(history, workflow, p) for p in parts]
+    return None if any(p is None for p in preds) else sum(preds)
+
 def blend(historical_total, elapsed, progress_pct):
     """Remaining seconds from a historical total estimate refined by live
     progress. Trusts history early, the progress bar near completion."""
