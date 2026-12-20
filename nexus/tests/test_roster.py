@@ -148,3 +148,27 @@ def test_observe_remembers_online_time_and_version(tmp_path):
     r.observe({"ats": {"online": True, "version": "1.2.4"}})
     r.observe({"ats": {"online": True}})
     assert r.list()["ats"]["last_version"] == "1.2.4"
+
+
+def test_observe_remembers_last_upgrade_time(tmp_path):
+    from datetime import datetime
+    r = Roster(str(tmp_path))
+    r.merge({"ats": {"ip": "198.51.100.1", "home": "/", "upgrade": "/anix-upgrade/"}})
+    r.observe({"ats": {"online": True, "version": "1.2.3", "upgraded_s": 3600}})
+    first = r.list()["ats"]["last_upgraded"]
+    age = (datetime.now().astimezone() - datetime.fromisoformat(first)).total_seconds()
+    assert 3590 <= age <= 3610
+
+    # The same upgrade seen again (age rounded on the spoke) is not rewritten.
+    r.observe({"ats": {"online": True, "version": "1.2.3", "upgraded_s": 3601}})
+    assert r.list()["ats"]["last_upgraded"] == first
+
+    # A newer upgrade replaces it, even when no other field forces a write.
+    r.observe({"ats": {"online": True, "version": "1.2.3", "upgraded_s": 5}})
+    assert r.list()["ats"]["last_upgraded"] != first
+
+    # Offline, or a spoke that does not report it, keeps what was remembered.
+    latest = r.list()["ats"]["last_upgraded"]
+    r.observe({"ats": {"online": False}})
+    r.observe({"ats": {"online": True, "version": "1.2.3"}})
+    assert r.list()["ats"]["last_upgraded"] == latest

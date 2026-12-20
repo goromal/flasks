@@ -87,6 +87,7 @@ class Spokes:
                     "upgrade_status": data.get("status", "idle"),
                     "run_id": data.get("run_id"),
                     "uptime_s": data.get("uptime_s"),
+                    "upgraded_s": data.get("upgraded_s"),
                     "health": self.health_summary(host, ip, upgrade_path),
                 }
             self._request(host, self.base_url(host, ip) + "/")

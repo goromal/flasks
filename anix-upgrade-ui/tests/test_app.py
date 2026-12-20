@@ -9,7 +9,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import anix_upgrade_ui
-from anix_upgrade_ui import create_app, read_uptime, schedule_reboot
+from anix_upgrade_ui import create_app, read_upgraded, read_uptime, schedule_reboot
 
 
 def make_fake_bin(tmp_path, script):
@@ -64,6 +64,35 @@ def test_read_uptime(tmp_path):
     assert read_uptime(str(tmp_path / "missing")) is None
     (tmp_path / "empty").write_text("")
     assert read_uptime(str(tmp_path / "empty")) is None
+
+
+def test_status_reports_time_since_upgrade(tmp_path):
+    app = create_app(
+        upgrade_bin=make_fake_bin(tmp_path, "echo done"),
+        state_dir=str(tmp_path / "state"),
+        upgraded=lambda: 7200,
+    )
+    assert app.test_client().get("/status").get_json()["upgraded_s"] == 7200
+
+
+def test_read_upgraded_uses_the_newest_stamp(tmp_path):
+    target = tmp_path / "system-42-link"
+    target.write_text("")
+    link = tmp_path / "system"
+    os.symlink(str(target), str(link))
+    stamp = tmp_path / ".anix-upgraded"
+    stamp.write_text("")
+    now = time.time()
+    # The profile link's own mtime counts, not its target's.
+    os.utime(str(target), (now - 99999, now - 99999))
+    os.utime(str(link), (now - 3600, now - 3600), follow_symlinks=False)
+    os.utime(str(stamp), (now - 7200, now - 7200))
+    assert 3599 <= read_upgraded((str(stamp), str(link))) <= 3605
+    # A no-op anix-upgrade run (no new generation) still counts.
+    os.utime(str(stamp), (now - 60, now - 60))
+    assert 59 <= read_upgraded((str(stamp), str(link))) <= 65
+    assert 59 <= read_upgraded((str(tmp_path / "missing"), str(stamp))) <= 65
+    assert read_upgraded((str(tmp_path / "missing"),)) is None
 
 
 def test_run_returns_202_then_success(tmp_path):
