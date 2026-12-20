@@ -1,11 +1,10 @@
 import os
 import json
 import sys
-import hashlib
 import argparse
-import subprocess
+import threading
+from urllib.parse import quote
 import flask
-from PIL import Image, ImageOps
 import pillow_heif
 import flask_login
 import flask_wtf
@@ -22,6 +21,7 @@ from pysorting import (
 )
 import rankops
 import linksync
+import mediacache
 
 # HEIC/HEIF is not a built-in Pillow format; registering the plugin lets the
 # thumbnailer open .heic the same way it opens .png.
@@ -126,6 +126,39 @@ def current_datadir():
 # symlink moves the cache with it. Hidden + a directory, so load()'s rankable
 # scan of RES_DIR never picks it up.
 THUMB_CACHE = os.path.join(RES_DIR, ".rankthumbs")
+previews = mediacache.VideoPreviews(THUMB_CACHE)
+
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif")
+VIDEO_EXTS = (".mp4", ".mov")
+COMPARE_WIDTH = mediacache.COMPARE_WIDTH
+
+
+def thumb_url(name, width):
+    return "{}thumb/{}?w={}".format(urlroot, quote(name), width)
+
+
+def video_url(name):
+    """URL for a video's <video src>: its low-res preview once built, else the
+    original. Decided once per page render, never mid-stream, so the Range
+    requests of one playback all hit the same file."""
+    src = os.path.join(RES_DIR, name)
+    url = "{}media/{}".format(urlroot, quote(name))
+    if previews.ready(src):
+        try:
+            url += "?preview=" + mediacache.source_key(src, "preview")[:12]
+        except OSError:
+            pass
+    return url
+
+
+def is_video(name):
+    return name.lower().endswith(VIDEO_EXTS)
+
+
+def warm_previews(names, urgent):
+    """Queue preview builds for the videos among `names`, in order."""
+    previews.request([os.path.join(RES_DIR, n) for n in names if is_video(n)],
+                     urgent=urgent)
 
 
 def load_config():
@@ -189,9 +222,49 @@ def dict_to_state(d):
     return s
 
 
+def comp_files(state, file_map):
+    """(left, right) files of the comparison `state` is waiting on."""
+    rightfile = file_map[state.arr[state.p]]
+    if state.l == int(ComparatorLeft.I):
+        leftfile = file_map[state.arr[state.i]]
+    else:
+        leftfile = file_map[state.arr[state.j]]
+    return (leftfile, rightfile)
+
+
+def sort_step(state, enum_int):
+    """Apply one user choice, auto-answering self-comparisons with the pivot.
+
+    Returns (ok, msg, new_state).
+    """
+    full_step = False
+    max_iter = 50
+    i = 0
+    state.c = enum_int
+    while not full_step and i < max_iter:
+        res, state_out = restfulQuickSort(state)
+        if not res:
+            return (False, "RESTful sort step failed", state)
+        state = state_out
+        if state.sorted == 1:
+            full_step = True
+        elif state.p == (state.i if state.l == int(ComparatorLeft.I) else state.j):
+            state.c = int(ComparatorResult.LEFT_EQUAL)
+        else:
+            full_step = True
+        i += 1
+    if not full_step:
+        return (False, "RESTful sort timed out with incomplete steps", state)
+    return (True, "", state)
+
+
 app = flask.Flask(__name__, static_url_path=args.subdomain, static_folder=RES_DIR)
 app.secret_key = _secrets["secret_key"].encode()
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(minutes=20)
+app.jinja_env.globals.update(thumb_url=thumb_url, video_url=video_url,
+                             compare_width=COMPARE_WIDTH,
+                             list_width=mediacache.LIST_WIDTH,
+                             lightbox_width=mediacache.LIGHTBOX_WIDTH)
 login_manager = flask_login.LoginManager()
 
 class RankServer:
@@ -305,33 +378,32 @@ class RankServer:
         return rankops.unsorted_remaining(state_to_dict(self.state))
 
     def getCompFiles(self):
-        rightfile = self.file_map[self.state.arr[self.state.p]]
-        if self.state.l == int(ComparatorLeft.I):
-            leftfile = self.file_map[self.state.arr[self.state.i]]
-        else:
-            leftfile = self.file_map[self.state.arr[self.state.j]]
-        return (leftfile, rightfile)
-    
+        return comp_files(self.state, self.file_map)
+
     def submitChoice(self, enum_int):
-        full_step = False
-        max_iter = 50
-        i = 0
-        self.state.c = enum_int
-        while not full_step and i < max_iter:
-            res, state_out = restfulQuickSort(self.state)
-            if not res:
-                return (False, "RESTful sort step failed")
-            self.state = state_out
-            if self.state.sorted == 1:
-                full_step = True
-            elif self.state.p == (self.state.i if self.state.l == int(ComparatorLeft.I) else self.state.j):
-                self.state.c = int(ComparatorResult.LEFT_EQUAL)
-            else:
-                full_step = True
-            i += 1
-        if not full_step:
-            return (False, "RESTful sort timed out with incomplete steps")
-        return (True, "")
+        res, msg, self.state = sort_step(self.state, enum_int)
+        return (res, msg)
+
+    def predictedCompFiles(self):
+        """Files the next comparison may show, whichever side is chosen now.
+
+        Simulated on copies, so nothing is saved. Only covers the next step
+        within the current quicksort or placement; a placement that finishes
+        hands over to the next queued file, which is not predicted.
+        """
+        out = []
+        if self.insertionActive():
+            for prefer_new in (True, False):
+                b = rankops.insertion_step(self.insertions["active"], prefer_new)
+                if not rankops.insertion_done(b):
+                    out += [b["file"], self.file_map[self.state.arr[rankops.insertion_mid(b)]]]
+        elif not self.sortingComplete():
+            for choice in (ComparatorResult.LEFT_GREATER, ComparatorResult.LEFT_LESS):
+                res, _, sim = sort_step(dict_to_state(state_to_dict(self.state)), int(choice))
+                if res and sim.sorted != 1:
+                    out += list(comp_files(sim, self.file_map))
+        seen = set()
+        return [f for f in out if not (f in seen or seen.add(f))]
 
     def save(self):
         with open(self.mapfilename, "w") as mapfile:
@@ -479,11 +551,7 @@ def index():
             l, r = rankserver.insertionCompFiles()
             note = "Binary-search placement — {} more in queue".format(
                 len(rankserver.insertions["queue"]))
-            return flask.render_template("index.html", urlroot=urlroot,
-                                         intro=False, datadir=current_datadir(), res_dir=os.path.realpath(RES_DIR),
-                                         err=False, done=False, msg="",
-                                         rlist=rlist, l=l, r=r, warn=warn,
-                                         progress_note=note)
+            return render_compare(l, r, rlist, warn, note)
         return flask.render_template("index.html", urlroot=urlroot, intro=False,
                                      datadir=current_datadir(), res_dir=os.path.realpath(RES_DIR), err=False, done=True,
                                      msg="", rlist=rlist, l="", r="", warn=warn,
@@ -492,10 +560,24 @@ def index():
     remaining = rankserver.unsortedRemaining()
     note = "Sorting — {} item{} still unsorted".format(
         remaining, "" if remaining == 1 else "s")
+    return render_compare(l, r, rlist, warn, note)
+
+
+def render_compare(l, r, rlist, warn, note):
+    # Whatever the user picks, the next comparison is one of two predictable
+    # pairs: have the browser prefetch their stills and start their video
+    # previews now, behind the current pair's.
+    upcoming = [f for f in rankserver.predictedCompFiles() if f not in (l, r)]
+    warm_previews([l, r] + upcoming, urgent=True)
+    # Then every other video, best-ranked first, so later comparisons find
+    # their previews already built.
+    warm_previews(rlist + rankserver.insertions["queue"], urgent=False)
+    prefetch = [thumb_url(f, COMPARE_WIDTH) for f in upcoming
+                if not f.lower().endswith(".txt")]
     return flask.render_template("index.html", urlroot=urlroot, intro=False,
                                  datadir=current_datadir(), res_dir=os.path.realpath(RES_DIR), err=False, done=False,
                                  msg="", rlist=rlist, l=l, r=r, warn=warn,
-                                 progress_note=note)
+                                 progress_note=note, prefetch=prefetch)
 
 @bp.route("/intro", methods=["GET"])
 @flask_login.login_required
@@ -704,98 +786,68 @@ def make_dir():
         return flask.jsonify({"success": False, "error": str(e)}), 500
 
 
-@bp.route("/thumb/<path:filename>", methods=["GET"])
-@flask_login.login_required
-def thumb(filename):
-    # Downscaled, disk-cached thumbnail served as PNG. For still images this is
-    # a Pillow downscale; for .mp4 it is the first video frame extracted via
-    # ffmpeg. Both cache to the same store so the ranked list can show many
-    # items (images or video posters) as small lazy <img>s -- without
-    # downloading full-resolution files or spinning up a per-item <video>
-    # decoder (which mobile browsers cap in number). Cache key includes mtime
-    # and size so edits invalidate stale thumbnails. Serving PNG also means
-    # HEIC works in browsers that cannot decode it natively (everything but
-    # Safari) -- the thumbnail *is* the only view of an image here.
+def _media_src(filename, exts):
+    """Absolute path of rankable `filename` if it is a plain name with one of
+    `exts` that exists in RES_DIR; otherwise 404."""
     safe = os.path.basename(filename)
-    lower = safe.lower()
-    native_mime = ("image/png" if lower.endswith(".png")
-                   else "image/jpeg" if lower.endswith((".jpg", ".jpeg"))
-                   else "image/webp" if lower.endswith(".webp")
-                   else None)
-    is_img = native_mime is not None or lower.endswith((".heic", ".heif"))
-    is_video = lower.endswith((".mp4", ".mov"))
-    if safe != filename or not (is_img or is_video):
+    if safe != filename or not safe.lower().endswith(exts):
         flask.abort(404)
     src = os.path.join(RES_DIR, safe)
     if not os.path.isfile(src):
         flask.abort(404)
+    return src
+
+
+@bp.route("/thumb/<path:filename>", methods=["GET"])
+@flask_login.login_required
+def thumb(filename):
+    # Downscaled, disk-cached stand-in: a Pillow downscale for still images,
+    # the first frame (via ffmpeg) for videos. The comparison cards, the ranked
+    # list and the lightbox all show these instead of full-resolution files,
+    # and the list can show many video posters as cheap lazy <img>s without a
+    # per-item <video> decoder (which mobile browsers cap in number). Encoding
+    # to JPEG/PNG also means HEIC works in browsers that cannot decode it
+    # natively (everything but Safari).
+    lower = filename.lower()
+    native_mime = ("image/png" if lower.endswith(".png")
+                   else "image/jpeg" if lower.endswith((".jpg", ".jpeg"))
+                   else "image/webp" if lower.endswith(".webp")
+                   else None)
+    src = _media_src(filename, IMAGE_EXTS + VIDEO_EXTS)
+    is_video = lower.endswith(VIDEO_EXTS)
     try:
         w = int(flask.request.args.get("w", 240))
     except (TypeError, ValueError):
         w = 240
     w = max(16, min(w, 2000))
-    st = os.stat(src)
-    key = hashlib.sha1(
-        f"{os.path.realpath(src)}|{st.st_mtime_ns}|{st.st_size}|{w}".encode()
-    ).hexdigest()
-    cached = os.path.join(THUMB_CACHE, key + ".png")
-    if not os.path.exists(cached):
-        tmp = cached + ".tmp"
-        if is_img:
-            try:
-                os.makedirs(THUMB_CACHE, exist_ok=True)
-                img = Image.open(src)
-                # Phone photos (JPEG and HEIC alike) carry their rotation in an
-                # EXIF orientation tag that Pillow does not apply on load. The
-                # thumbnail is pure display -- no coordinates are mapped back
-                # onto it -- so bake the rotation in rather than show portrait
-                # shots on their side.
-                img = ImageOps.exif_transpose(img)
-                img.thumbnail((w, 100000000), Image.LANCZOS)
-                if img.mode not in ("RGB", "RGBA", "L", "LA", "P"):
-                    img = img.convert("RGB")
-                img.save(tmp, format="PNG")
-                os.replace(tmp, cached)
-            except Exception:
-                # Fall back to the original on any cache/decode/encode failure --
-                # but only for formats the browser renders itself. A HEIC served
-                # raw would just be a broken image, so 404 instead.
-                if native_mime is None:
-                    flask.abort(404)
-                return flask.send_file(src, mimetype=native_mime, max_age=86400)
-        else:
-            # Extract a single frame near the start, scaled to width w. One decoded
-            # frame, not the whole file. No usable fallback if this fails.
-            try:
-                os.makedirs(THUMB_CACHE, exist_ok=True)
-                proc = subprocess.run(
-                    ["ffmpeg", "-hide_banner", "-loglevel", "error",
-                     "-i", src, "-frames:v", "1", "-vf", f"scale={w}:-1",
-                     "-f", "image2", "-y", tmp],
-                    capture_output=True,
-                )
-                ok = proc.returncode == 0 and os.path.exists(tmp)
-            except Exception:
-                ok = False
-            if not ok:
-                flask.abort(404)
-            os.replace(tmp, cached)
-    return flask.send_file(cached, mimetype="image/png", max_age=86400)
+    try:
+        cached = mediacache.thumb(THUMB_CACHE, src, w, is_video)
+    except Exception:
+        # Fall back to the original on any cache/decode/encode failure -- but
+        # only for formats the browser renders itself. A HEIC served raw would
+        # just be a broken image, and a video has no still fallback.
+        if native_mime is None:
+            flask.abort(404)
+        return flask.send_file(src, mimetype=native_mime, max_age=86400)
+    mime = "image/png" if cached.endswith(".png") else "image/jpeg"
+    return flask.send_file(cached, mimetype=mime, max_age=86400)
+
 
 @bp.route("/media/<path:filename>", methods=["GET"])
 @flask_login.login_required
 def media(filename):
     # Serve a rankable video behind the same login gate as thumbnails. send_file
     # honours Range requests (conditional=True) so the browser can seek/stream
-    # without downloading the whole file up front.
-    safe = os.path.basename(filename)
-    lower = safe.lower()
-    if safe != filename or not lower.endswith((".mp4", ".mov")):
-        flask.abort(404)
-    src = os.path.join(RES_DIR, safe)
-    if not os.path.isfile(src):
-        flask.abort(404)
-    mime = "video/quicktime" if lower.endswith(".mov") else "video/mp4"
+    # without downloading the whole file up front. ?preview=1 asks for the
+    # low-res preview; the page only asks for it once it exists (see
+    # video_url), but fall back to the original if it has since been pruned.
+    src = _media_src(filename, VIDEO_EXTS)
+    if flask.request.args.get("preview"):
+        ready = previews.ready(src)
+        if ready:
+            return flask.send_file(ready, mimetype="video/mp4", max_age=86400,
+                                   conditional=True)
+    mime = "video/quicktime" if src.lower().endswith(".mov") else "video/mp4"
     return flask.send_file(src, mimetype=mime, max_age=86400, conditional=True)
 
 @app.before_request
@@ -805,6 +857,9 @@ def refresh_session():
 
 def run():
     global args
+    # Clear thumbnails/previews left behind by edited, removed or superseded
+    # files (including PNG thumbnails from before THUMB_VERSION 2).
+    threading.Thread(target=mediacache.prune, args=(THUMB_CACHE,), daemon=True).start()
     app.register_blueprint(bp)
     login_manager.init_app(app)
     login_manager.login_view = "rank.login"

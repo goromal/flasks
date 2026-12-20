@@ -58,6 +58,7 @@ class FakeSpokes:
             body = dict(st, version="1.2.3", meta="meta-" + host)
             if host != "jetson":  # jetson plays a spoke from before uptime reporting
                 body["uptime_s"] = 93784
+                body["upgraded_s"] = 7200
             return jsonify(body)
 
         @app.route("/<host>/anix-upgrade/api/v1/run", methods=["POST"])
@@ -167,6 +168,10 @@ def test_machines_status_and_home_links(client):
     assert ms["jetson"]["uptime_s"] is None  # older spoke omits it
     assert ms["pi"]["uptime_s"] is None  # no upgrade UI to ask
     assert ms["down-box"]["uptime_s"] is None
+    assert ms["ats"]["upgraded_s"] == 7200
+    assert ms["ats"]["last_upgraded"]  # remembered for when it goes offline
+    assert ms["jetson"]["upgraded_s"] is None  # older spoke omits it
+    assert ms["jetson"]["last_upgraded"] is None
 
     assert ms["jetson"]["home_url"] == "https://192.0.2.20/"
     assert ms["jetson"]["ip_url"] == "https://192.0.2.20/"

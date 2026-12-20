@@ -276,6 +276,12 @@ function render() {
     // Cached (stale) rows would show an outdated uptime, so only show it live.
     const up = m.online && !stale && m.uptime_s != null
       ? `<span class="small text-muted" title="Uptime">up ${fmtUptime(m.uptime_s)}</span>` : '';
+    // Time since the last upgrade: live from the spoke, else the remembered
+    // moment (offline or cached rows), which stays correct as time passes.
+    const upgradedAt = m.online && !stale && m.upgraded_s != null
+      ? Date.now() - m.upgraded_s * 1000 : m.last_upgraded ? Date.parse(m.last_upgraded) : null;
+    const upgraded = upgradedAt
+      ? `<span class="small text-muted" title="Last upgraded ${esc(new Date(upgradedAt).toLocaleString())}">upgraded ${fmtUptime(Math.max(0, (Date.now() - upgradedAt) / 1000))} ago</span>` : '';
     // Offline: when a probe last got an answer (falling back to the last mDNS
     // sighting for machines never probed online since this was recorded).
     const lastOnline = !m.online && (m.last_online || m.last_seen);
@@ -294,7 +300,7 @@ function render() {
       <td>${isRebooting ? '<span class="badge bg-danger">rebooting…</span> ' : ''}${badge(m)}${versionMark(m)}${healthMark(m)}
           ${m.version ? `<span class="font-monospace small trunc mt-1" title="${esc(m.version)}">${esc(m.version)}</span>` : lastVer}
           ${m.meta ? `<span class="small text-muted font-monospace trunc" title="${esc(m.meta)}">${esc(m.meta)}</span>` : ''}
-          ${up}</td>
+          ${[up, upgraded].filter(Boolean).join(' · ')}</td>
       <td class="text-end text-nowrap"><div class="d-inline-flex gap-1 row-actions">${homeLink}${healthBtn}${rebootBtn}${forgetBtn}</div></td>
     </tr>`;
   });

@@ -3,6 +3,7 @@ import json
 import os
 import shlex
 import subprocess
+import time
 
 from flask import Blueprint, Flask, Response, jsonify, render_template, request, send_file
 
@@ -36,6 +37,25 @@ def read_uptime(path="/proc/uptime"):
         return int(float(_read_file(path).split()[0]))
     except (IndexError, ValueError):
         return None
+
+
+def read_upgraded(paths=("~/.anix-upgraded", "/nix/var/nix/profiles/system")):
+    """Whole seconds since the last upgrade, or None if unknown.
+
+    The newest of: the stamp anix-upgrade touches after every successful run
+    (however it was invoked, even when nothing changed), and the system
+    profile link, whose own mtime is when its newest generation was created
+    (which also catches plain nixos-rebuild).
+    """
+    stamps = []
+    for path in paths:
+        try:
+            stamps.append(os.lstat(os.path.expanduser(path)).st_mtime)
+        except OSError:
+            pass
+    if not stamps:
+        return None
+    return max(0, int(time.time() - max(stamps)))
 
 
 def _build_cmd(upgrade_bin, version, commit, branch, source, local, boot):
@@ -93,6 +113,7 @@ def create_app(
     state_dir=DEFAULT_STATE_DIR,
     bitctl_bin=None,
     uptime=read_uptime,
+    upgraded=read_upgraded,
     reboot_cmd=None,
     reboot=schedule_reboot,
 ):
@@ -124,6 +145,7 @@ def create_app(
             "version": current_version(),
             "meta": current_meta(),
             "uptime_s": uptime(),
+            "upgraded_s": upgraded(),
         })
 
     # Read-only bitd results for Nexus; bitd's own gRPC port stays on loopback.

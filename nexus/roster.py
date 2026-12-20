@@ -5,7 +5,7 @@ import re
 import subprocess
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 SERVICE_TYPE = "_anix-nexus._tcp"
 DISCOVERY_TTL_S = 30
@@ -24,6 +24,13 @@ def _age_s(stamp, now):
         return (now - datetime.fromisoformat(stamp)).total_seconds()
     except (TypeError, ValueError):
         return float("inf")
+
+
+def _upgraded_at(upgraded_s, now):
+    """Absolute time of a spoke's last upgrade from its reported age, or None."""
+    if not isinstance(upgraded_s, (int, float)) or isinstance(upgraded_s, bool):
+        return None
+    return now - timedelta(seconds=upgraded_s)
 
 
 def bare_host(name):
@@ -139,13 +146,13 @@ class Roster:
             machines = self._read()
             stamp = _now()
             for host, rec in records.items():
-                # Keep what probes remembered (last_online, last_version).
+                # Keep what probes remembered (last_online, last_version, last_upgraded).
                 machines[host] = dict(machines.get(host, {}), **rec, last_seen=stamp)
             self._write(machines)
 
     def observe(self, probes):
-        """Remember when each online machine last answered and its anix version,
-        so offline machines can still show both. probes: {host: probe result}."""
+        """Remember when each online machine last answered, its anix version and
+        when it was last upgraded, so offline machines can still show them. probes: {host: probe result}."""
         with self._lock:
             machines = self._read()
             now = datetime.now(timezone.utc).astimezone()
@@ -155,10 +162,18 @@ class Roster:
                 if rec is None or not probe.get("online"):
                     continue
                 version = probe.get("version") or rec.get("last_version")
-                if version != rec.get("last_version") or _age_s(rec.get("last_online"), now) >= OBSERVE_WRITE_S:
+                upgraded = _upgraded_at(probe.get("upgraded_s"), now)
+                # upgraded_s is rounded on the spoke and races the clock here, so
+                # only a jump of over a minute is a new upgrade.
+                new_upgrade = upgraded is not None and abs(
+                    _age_s(rec.get("last_upgraded"), upgraded)) > OBSERVE_WRITE_S
+                if (version != rec.get("last_version") or new_upgrade
+                        or _age_s(rec.get("last_online"), now) >= OBSERVE_WRITE_S):
                     rec["last_online"] = now.isoformat(timespec="seconds")
                     if version:
                         rec["last_version"] = version
+                    if new_upgrade:
+                        rec["last_upgraded"] = upgraded.isoformat(timespec="seconds")
                     changed = True
             if changed:
                 self._write(machines)
