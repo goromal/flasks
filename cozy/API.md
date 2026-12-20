@@ -106,6 +106,12 @@ normally fine to ignore.
 | `image` | edit only | input path relative to the input or output dir |
 | `remote_image` | edit only | `{"host": ..., "path": ...}`, staged when the job runs |
 | `rect` | edit only | `{"x","y","w","h"}` crop region |
+| `regions` | edit only | `[{"x","y","w","h","prompt"}, ...]`, up to 16; replaces `rect`. Each region is edited with its own `prompt` (empty: the job's `prompt`), one after another in list order, into a single composite. One region behaves exactly like `rect` |
+
+Several regions run as one job but one model pass per region: each pass crops
+from the result of the previous one, so overlapping regions compose in order.
+If any region would exceed the input-size ceiling, the whole working image is
+shrunk once to that region's scale before the first pass.
 
 ## Endpoints
 

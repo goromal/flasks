@@ -62,9 +62,30 @@
         #preview-stage { position:relative; display:inline-block; max-width:100%; line-height:0; overflow:hidden; border-radius:8px; }
         #preview-stage.selecting { touch-action:none; cursor:crosshair; }
         #preview-stage img { max-width:100%; display:block; }
-        /* One huge spread paints the scrim outside the rect; overflow:hidden on
-           the stage clips it to the image. */
-        #crop-rect { position:absolute; border:2px solid #4e73df; box-shadow:0 0 0 9999px rgba(0,0,0,0.45); pointer-events:none; display:none; }
+        /* Regions: the scrim is an SVG in image pixels with a hole per region,
+           and the boxes are positioned in percent, so neither needs redoing
+           on resize. Each region carries its colour in --c, shared with its
+           row in the list below so the two read as one thing. */
+        #region-scrim { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+        #region-layer { position:absolute; inset:0; }
+        .region { position:absolute; box-sizing:border-box; border:2px solid var(--c); background:color-mix(in srgb, var(--c) 8%, transparent); line-height:1; }
+        .region.active { border-width:3px; box-shadow:0 0 0 2px #fff, 0 0 0 4px var(--c); background:color-mix(in srgb, var(--c) 16%, transparent); z-index:1; }
+        .region-num { position:absolute; top:-1px; left:-1px; min-width:20px; padding:3px 5px; box-sizing:border-box; background:var(--c); color:#fff; font:700 12px/1 sans-serif; text-align:center; border-bottom-right-radius:6px; }
+        /* Handles only exist to be grabbed, so only while selecting. Sized for
+           a fingertip on a phone. */
+        .region-handle, .region-x { display:none; position:absolute; width:22px; height:22px; box-sizing:border-box; background:var(--c); border:2px solid #fff; border-radius:50%; }
+        .region-handle { right:-11px; bottom:-11px; cursor:nwse-resize; }
+        .region-x { right:-11px; top:-11px; cursor:pointer; color:#fff; font:700 13px/18px sans-serif; text-align:center; }
+        #preview-stage.selecting .region { cursor:move; }
+        #preview-stage.selecting .region-handle, #preview-stage.selecting .region-x { display:block; }
+        #region-list { list-style:none; margin:10px 0 0; padding:0; }
+        #region-list li { display:flex; align-items:flex-start; gap:8px; padding:6px 8px; border:2px solid #e9ecef; border-left:6px solid var(--c); border-radius:6px; margin-bottom:6px; }
+        #region-list li.active { border-color:var(--c); background:color-mix(in srgb, var(--c) 6%, #fff); }
+        #region-list .region-chip { flex:none; min-width:22px; padding:4px 0; margin-top:4px; border-radius:11px; background:var(--c); color:#fff; font:700 12px/1 sans-serif; text-align:center; }
+        #region-list textarea { flex:1; min-height:0; padding:6px 8px; font-size:0.95rem; border-width:1px; resize:none; overflow:hidden; }
+        #region-list .region-size { flex:none; font-size:0.75rem; color:#6c757d; margin-top:9px; white-space:nowrap; }
+        #region-list button { flex:none; margin-top:2px; width:auto; padding:4px 10px; background:#6c757d; box-shadow:none; font-size:0.9rem; }
+        #region-hint { font-size:0.8rem; color:#6c757d; margin-top:2px; }
         #crop-label { font-size:0.85rem; color:#495057; margin-top:6px; }
         #fit-note { font-size:0.85rem; color:#8a6d3b; margin-top:4px; display:none; }
         #fit-result { color:#8a6d3b; }
@@ -202,13 +223,19 @@
                 <div id="preview-wrap" style="margin-top:12px; display:none;">
                     <div id="preview-stage">
                         <img id="preview" alt="input preview" />
-                        <div id="crop-rect"></div>
+                        <svg id="region-scrim" preserveAspectRatio="none" aria-hidden="true">
+                            <defs><mask id="region-holes"></mask></defs>
+                            <rect width="100%" height="100%" fill="rgba(0,0,0,0.45)" mask="url(#region-holes)" />
+                        </svg>
+                        <div id="region-layer"></div>
                     </div>
                     <div id="crop-label"></div>
                     <div class="prompt-actions">
-                        <button type="button" class="secondary" id="crop-select" aria-pressed="false">Select region</button>
-                        <button type="button" class="secondary" id="crop-clear">Clear region</button>
+                        <button type="button" class="secondary" id="crop-select" aria-pressed="false">Select regions</button>
+                        <button type="button" class="secondary" id="crop-clear">Clear regions</button>
                     </div>
+                    <ol id="region-list"></ol>
+                    <div id="region-hint" style="display:none;"></div>
                     <div id="fit-note"></div>
                 </div>
             </div>
@@ -405,21 +432,34 @@
             }
         }
 
-        // --- Crop region (edit workflows) ---
-        // The rect is stored in SOURCE-IMAGE pixels, never display pixels, so a
-        // window resize or a zoom between drags cannot corrupt it.
+        // --- Regions (edit workflows) ---
+        // Each region is {x, y, w, h, prompt} in SOURCE-IMAGE pixels, never
+        // display pixels, so a window resize or a zoom between drags cannot
+        // corrupt it. Several regions run as one job: the server edits them
+        // one after another, in list order, into a single result. A region
+        // with no prompt of its own uses the main instruction.
         const previewStage = document.getElementById("preview-stage");
-        const cropRectEl = document.getElementById("crop-rect");
+        const regionLayer = document.getElementById("region-layer");
+        const regionScrim = document.getElementById("region-scrim");
+        const regionHoles = document.getElementById("region-holes");
+        const regionList = document.getElementById("region-list");
+        const regionHint = document.getElementById("region-hint");
         const cropLabel = document.getElementById("crop-label");
         const cropSelectBtn = document.getElementById("crop-select");
-        const SNAP = 8, MIN_SIDE = 64;
-        let cropRect = {{ state.rect | tojson }};
-        let dragFrom = null;
+        const SNAP = 8, MIN_SIDE = 64, MAX_REGIONS = 16;
+        const REGION_COLORS = ["#4e73df", "#e8590c", "#2f9e44", "#ae3ec9",
+                               "#1098ad", "#e03131", "#f08c00", "#5f3dc4"];
+        let regions = {{ state.get("regions") | tojson }} ||
+            ({{ state.rect | tojson }} ? [{ ...{{ state.rect | tojson }}, prompt: "" }] : []);
+        let activeRegion = -1;
+        // The gesture in progress: {kind: "draw"|"move"|"resize", i, from, orig}.
+        let drag = null;
         // Off by default: pointer gestures on the preview are ignored until the
         // user opts in, so an accidental tap can no longer wipe or invent a
-        // region. An existing rect still renders and still submits.
+        // region. Existing regions still render and still submit.
         let cropMode = false;
 
+        function regionColor(i) { return REGION_COLORS[i % REGION_COLORS.length]; }
         function snapDown(v) { return Math.floor(v / SNAP) * SNAP; }
         function snapUp(v) { return Math.ceil(v / SNAP) * SNAP; }
 
@@ -432,45 +472,153 @@
             return [origin, size];
         }
 
+        // Unlike the server, a whole-image box stays a box: in a list of
+        // several it is a real "edit everything" pass, and the server keeps it
+        // as one (see regions.resolve).
         function normalizeRect(r) {
             const nw = preview.naturalWidth, nh = preview.naturalHeight;
             if (!nw || !nh || r.w <= 0 || r.h <= 0) return null;
             const [x, w] = fitAxis(snapDown(Math.max(r.x, 0)), snapUp(r.w), nw);
             const [y, h] = fitAxis(snapDown(Math.max(r.y, 0)), snapUp(r.h), nh);
-            if (x === 0 && y === 0 && w === nw && h === nh) return null;
             return { x: x, y: y, w: w, h: h };
         }
 
-        function renderCropRect() {
-            const shown = preview.getBoundingClientRect().width;
-            if (!cropRect || !preview.naturalWidth || !shown) {
-                cropRectEl.style.display = "none";
-                cropLabel.textContent = cropMode
-                    ? "Drag on the image to select a region."
-                    : "Press “Select region” to edit only part of the image.";
-                return;
-            }
-            const scale = shown / preview.naturalWidth;
-            cropRectEl.style.left = (cropRect.x * scale) + "px";
-            cropRectEl.style.top = (cropRect.y * scale) + "px";
-            cropRectEl.style.width = (cropRect.w * scale) + "px";
-            cropRectEl.style.height = (cropRect.h * scale) + "px";
-            cropRectEl.style.display = "block";
-            cropLabel.textContent = "Region: " + cropRect.w + "×" + cropRect.h +
-                " at (" + cropRect.x + ", " + cropRect.y + ")";
+        function pct(v, of) { return (v / of * 100) + "%"; }
+
+        function renderRegionBoxes() {
+            const nw = preview.naturalWidth, nh = preview.naturalHeight;
+            const ready = nw && nh && regions.length;
+            regionScrim.style.display = ready ? "block" : "none";
+            regionLayer.replaceChildren();
+            if (!ready) return;
+            regionScrim.setAttribute("viewBox", "0 0 " + nw + " " + nh);
+            const ns = "http://www.w3.org/2000/svg";
+            const all = document.createElementNS(ns, "rect");
+            all.setAttribute("width", nw); all.setAttribute("height", nh);
+            all.setAttribute("fill", "#fff");
+            const holes = [all];
+            regions.forEach((r, i) => {
+                const hole = document.createElementNS(ns, "rect");
+                hole.setAttribute("x", r.x); hole.setAttribute("y", r.y);
+                hole.setAttribute("width", r.w); hole.setAttribute("height", r.h);
+                hole.setAttribute("fill", "#000");
+                holes.push(hole);
+
+                const box = document.createElement("div");
+                box.className = "region" + (i === activeRegion ? " active" : "");
+                box.dataset.i = i;
+                box.style.setProperty("--c", regionColor(i));
+                box.style.left = pct(r.x, nw); box.style.top = pct(r.y, nh);
+                box.style.width = pct(r.w, nw); box.style.height = pct(r.h, nh);
+                box.title = r.prompt || "(uses the main instruction)";
+                const num = document.createElement("span");
+                num.className = "region-num"; num.textContent = i + 1;
+                const handle = document.createElement("span");
+                handle.className = "region-handle"; handle.dataset.role = "resize";
+                handle.title = "Drag to resize";
+                const x = document.createElement("span");
+                x.className = "region-x"; x.dataset.role = "remove";
+                x.textContent = "×"; x.title = "Remove region";
+                box.append(num, handle, x);
+                regionLayer.appendChild(box);
+            });
+            regionHoles.replaceChildren(...holes);
         }
 
-        function clearCropRect() { cropRect = null; renderCropRect(); scheduleFitNote(); }
+        function autoGrow(ta) { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; }
+
+        // Rebuilt only when the set of regions changes, never per keystroke,
+        // so typing in a row keeps its focus and caret.
+        function renderRegionList() {
+            regionList.replaceChildren();
+            regions.forEach((r, i) => {
+                const li = document.createElement("li");
+                li.style.setProperty("--c", regionColor(i));
+                li.dataset.i = i;
+                if (i === activeRegion) li.classList.add("active");
+                const chip = document.createElement("span");
+                chip.className = "region-chip"; chip.textContent = i + 1;
+                const ta = document.createElement("textarea");
+                ta.rows = 1;
+                ta.value = r.prompt || "";
+                ta.placeholder = "Blank: use the main instruction";
+                ta.addEventListener("input", () => {
+                    regions[i].prompt = ta.value;
+                    autoGrow(ta);
+                    regionLayer.children[i] && (regionLayer.children[i].title =
+                        ta.value || "(uses the main instruction)");
+                });
+                ta.addEventListener("focus", () => setActiveRegion(i));
+                const size = document.createElement("span");
+                size.className = "region-size"; size.textContent = r.w + "×" + r.h;
+                const rm = document.createElement("button");
+                rm.type = "button"; rm.textContent = "✕"; rm.title = "Remove region";
+                rm.addEventListener("click", () => removeRegion(i));
+                li.addEventListener("pointerenter", () => setActiveRegion(i));
+                li.append(chip, ta, size, rm);
+                regionList.appendChild(li);
+                requestAnimationFrame(() => autoGrow(ta));
+            });
+        }
+
+        function renderRegionStatus() {
+            const n = regions.length;
+            if (!preview.naturalWidth) { cropLabel.textContent = ""; }
+            else if (cropMode) {
+                cropLabel.textContent = n >= MAX_REGIONS
+                    ? "Region limit reached (" + MAX_REGIONS + ")."
+                    : n ? "Drag to add a region · drag a region to move it, its corner to resize · Shift-drag to draw over one."
+                        : "Drag on the image to select a region.";
+            } else {
+                cropLabel.textContent = n
+                    ? n + (n === 1 ? " region" : " regions") + " selected."
+                    : "Press “Select regions” to edit only parts of the image.";
+            }
+            regionHint.textContent = n > 1
+                ? "Regions are edited one after another, in number order, into a single image — later regions see earlier edits where they overlap."
+                : "";
+            regionHint.style.display = n > 1 ? "block" : "none";
+            document.getElementById("crop-clear").disabled = !n;
+            promptLabel.textContent = currentKind() !== "edit" ? "Prompt"
+                : n ? "Main edit instruction (for regions left blank)" : "Edit instruction";
+        }
+
+        // Full re-render: the region set or geometry changed.
+        function renderCropRect() {
+            renderRegionBoxes();
+            renderRegionList();
+            renderRegionStatus();
+        }
+
+        // Cheap: only the highlight moves, so the list keeps focus.
+        function setActiveRegion(i) {
+            if (i === activeRegion) return;
+            activeRegion = i;
+            [...regionLayer.children].forEach((el, j) => el.classList.toggle("active", j === i));
+            [...regionList.children].forEach((el, j) => el.classList.toggle("active", j === i));
+        }
+
+        function removeRegion(i) {
+            regions.splice(i, 1);
+            activeRegion = Math.min(activeRegion, regions.length - 1);
+            renderCropRect();
+            scheduleFitNote();
+        }
+
+        function clearCropRect() {
+            regions = []; activeRegion = -1; drag = null;
+            renderCropRect(); scheduleFitNote();
+        }
 
         function setCropMode(on) {
             cropMode = on;
             // A half-finished drag must not survive leaving the mode.
-            if (!on) dragFrom = null;
+            if (!on) drag = null;
             previewStage.classList.toggle("selecting", on);
             cropSelectBtn.classList.toggle("active", on);
             cropSelectBtn.setAttribute("aria-pressed", on ? "true" : "false");
-            cropSelectBtn.textContent = on ? "Done selecting" : "Select region";
-            renderCropRect();
+            cropSelectBtn.textContent = on ? "Done selecting" : "Select regions";
+            renderRegionStatus();
         }
 
         // Recomputed per event, so a resize between drags cannot skew the maths.
@@ -481,40 +629,120 @@
                      y: (ev.clientY - box.top) * scale };
         }
 
+        function clamp(v, lo, hi) { return Math.min(Math.max(v, lo), hi); }
+
         previewStage.addEventListener("pointerdown", (ev) => {
             if (!cropMode || !preview.naturalWidth) return;
+            const boxEl = ev.target.closest(".region");
+            const role = ev.target.dataset.role;
+            if (boxEl && role === "remove") {
+                ev.preventDefault();
+                removeRegion(+boxEl.dataset.i);
+                return;
+            }
+            const from = toNatural(ev);
+            // Shift always draws, so a region can be started on top of
+            // another; on a phone, draw beside it and move it over instead.
+            if (boxEl && !ev.shiftKey) {
+                const i = +boxEl.dataset.i;
+                drag = { kind: role === "resize" ? "resize" : "move", i: i,
+                         from: from, orig: { ...regions[i] } };
+                setActiveRegion(i);
+            } else {
+                if (regions.length >= MAX_REGIONS) { renderRegionStatus(); return; }
+                drag = { kind: "draw", i: -1, from: from,
+                         pointerType: ev.pointerType };
+            }
             previewStage.setPointerCapture(ev.pointerId);
-            dragFrom = toNatural(ev);
             ev.preventDefault();
         });
         previewStage.addEventListener("pointermove", (ev) => {
-            if (!dragFrom) return;
+            if (!drag) return;
             const to = toNatural(ev);
-            cropRect = {
-                x: Math.round(Math.min(dragFrom.x, to.x)),
-                y: Math.round(Math.min(dragFrom.y, to.y)),
-                w: Math.round(Math.abs(to.x - dragFrom.x)),
-                h: Math.round(Math.abs(to.y - dragFrom.y)),
-            };
-            renderCropRect();
+            const nw = preview.naturalWidth, nh = preview.naturalHeight;
+            if (drag.kind === "draw") {
+                const r = {
+                    x: Math.round(clamp(Math.min(drag.from.x, to.x), 0, nw)),
+                    y: Math.round(clamp(Math.min(drag.from.y, to.y), 0, nh)),
+                    w: Math.round(Math.abs(to.x - drag.from.x)),
+                    h: Math.round(Math.abs(to.y - drag.from.y)),
+                };
+                // A box appears only once the pointer has really moved, so a
+                // tap on empty space just deselects.
+                if (drag.i < 0) {
+                    if (r.w < 4 && r.h < 4) return;
+                    regions.push({ ...r, prompt: "" });
+                    drag.i = regions.length - 1;
+                    activeRegion = drag.i;
+                } else {
+                    Object.assign(regions[drag.i], r);
+                }
+            } else if (drag.kind === "move") {
+                const o = drag.orig;
+                Object.assign(regions[drag.i], {
+                    x: Math.round(clamp(o.x + to.x - drag.from.x, 0, nw - o.w)),
+                    y: Math.round(clamp(o.y + to.y - drag.from.y, 0, nh - o.h)),
+                });
+            } else {
+                const o = drag.orig;
+                Object.assign(regions[drag.i], {
+                    w: Math.round(clamp(o.w + to.x - drag.from.x, 1, nw - o.x)),
+                    h: Math.round(clamp(o.h + to.y - drag.from.y, 1, nh - o.y)),
+                });
+            }
+            renderRegionBoxes();
         });
         previewStage.addEventListener("pointerup", (ev) => {
-            if (!dragFrom) return;
-            dragFrom = null;
+            if (!drag) return;
+            const d = drag;
+            drag = null;
             previewStage.releasePointerCapture(ev.pointerId);
-            // A tap with no drag normalises to null, which clears the region.
-            cropRect = cropRect ? normalizeRect(cropRect) : null;
+            if (d.i < 0) { setActiveRegion(-1); return; }
+            const rect = normalizeRect(regions[d.i]);
+            // A drag along one axis only has no area to keep.
+            if (!rect) { removeRegion(d.i); return; }
+            regions[d.i] = { ...rect, prompt: regions[d.i].prompt };
             renderCropRect();
             scheduleFitNote();
+            // Straight from drawing into describing it. Only with a mouse: on
+            // a phone the keyboard would cover the image mid-selection.
+            if (d.kind === "draw" && d.pointerType === "mouse") {
+                const ta = regionList.children[d.i] && regionList.children[d.i].querySelector("textarea");
+                if (ta) ta.focus();
+            }
         });
         // A cancelled gesture never fires pointerup; without this the drag stays
-        // latched and the rect keeps following the pointer.
-        previewStage.addEventListener("pointercancel", () => { dragFrom = null; });
+        // latched. A box half-drawn by it is dropped rather than kept at
+        // whatever size the cancel caught it.
+        previewStage.addEventListener("pointercancel", () => {
+            if (drag && drag.kind === "draw" && drag.i >= 0) regions.splice(drag.i, 1);
+            else if (drag && drag.i >= 0) regions[drag.i] = drag.orig;
+            drag = null;
+            renderCropRect();
+        });
+        // Outside selection mode a tap on a region just points at its row.
+        regionLayer.addEventListener("click", (ev) => {
+            const boxEl = ev.target.closest(".region");
+            if (!cropMode && boxEl) {
+                const i = +boxEl.dataset.i;
+                setActiveRegion(i);
+                const li = regionList.children[i];
+                if (li) li.scrollIntoView({ block: "nearest", behavior: "smooth" });
+            }
+        });
+        document.addEventListener("keydown", (ev) => {
+            if (!cropMode || currentKind() !== "edit") return;
+            const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+            if (ev.key === "Escape") { setCropMode(false); return; }
+            if (!typing && activeRegion >= 0 && (ev.key === "Delete" || ev.key === "Backspace")) {
+                ev.preventDefault();
+                removeRegion(activeRegion);
+            }
+        });
         document.getElementById("crop-clear").addEventListener("click", clearCropRect);
         cropSelectBtn.addEventListener("click", () => setCropMode(!cropMode));
         // naturalWidth is only meaningful once the image has decoded.
         preview.addEventListener("load", renderCropRect);
-        window.addEventListener("resize", renderCropRect);
 
         // --- Input size ceiling ---
         // Byte size is only knowable by encoding, so the browser cannot work
@@ -523,6 +751,7 @@
         // it fires on every finished drag.
         const fitNote = document.getElementById("fit-note");
         let fitTimer = null;
+        let fitSeq = 0;
 
         function setFitNote(text) {
             fitNote.textContent = text || "";
@@ -542,24 +771,44 @@
                 return setFitNote("Remote image size is checked when the job runs.");
             }
             if (!imageSelect.value) return setFitNote("");
-            let q = "name=" + encodeURIComponent(imageSelect.value);
-            if (cropRect) {
-                q += "&x=" + cropRect.x + "&y=" + cropRect.y +
-                     "&w=" + cropRect.w + "&h=" + cropRect.h;
-            }
+            const base = "name=" + encodeURIComponent(imageSelect.value);
+            const qs = regions.length
+                ? regions.map(r => base + "&x=" + r.x + "&y=" + r.y + "&w=" + r.w + "&h=" + r.h)
+                : [base];
+            const seq = ++fitSeq;
             try {
-                const r = await fetch(root + "api/input-fit?" + q);
-                if (!r.ok) return setFitNote("");
-                const d = await r.json();
-                if (!d.resized) return setFitNote("");
-                setFitNote((cropRect ? "Selection" : "Image") + " is " +
+                const ds = await Promise.all(qs.map(async q => {
+                    const r = await fetch(root + "api/input-fit?" + q);
+                    return r.ok ? r.json() : null;
+                }));
+                // A newer drag has already asked again; its answer wins.
+                if (seq !== fitSeq) return;
+                if (ds.length > 1) {
+                    // Several regions share one working canvas, shrunk once to
+                    // the tightest region's scale (see regions.run).
+                    let worst = -1, scale = 1;
+                    ds.forEach((d, i) => {
+                        if (d && d.resized && d.to[0] / d.from[0] < scale) {
+                            scale = d.to[0] / d.from[0]; worst = i;
+                        }
+                    });
+                    if (worst < 0) return setFitNote("");
+                    const d = ds[worst];
+                    return setFitNote("Region " + (worst + 1) + " is " + d.from[0] + "\u00d7" +
+                        d.from[1] + " \u2014 the image will be edited at " +
+                        Math.round(scale * 100) + "% size to fit the " +
+                        formatBytes(d.limit) + " limit.");
+                }
+                const d = ds[0];
+                if (!d || !d.resized) return setFitNote("");
+                setFitNote((regions.length ? "Selection" : "Image") + " is " +
                            d.from[0] + "\u00d7" + d.from[1] + " \u2014 will be resized to " +
                            d.to[0] + "\u00d7" + d.to[1] + " to fit the " +
                            formatBytes(d.limit) + " limit.");
             } catch (e) {
                 // Advisory only. The server fits authoritatively at run time,
                 // so a failed preview must never block Generate.
-                setFitNote("");
+                if (seq === fitSeq) setFitNote("");
             }
         }
 
@@ -599,9 +848,8 @@
             const edit = currentKind() === "edit";
             imagePicker.style.display = edit ? "block" : "none";
             dimsRow.style.display = edit ? "none" : "flex";
-            promptLabel.textContent = edit ? "Edit instruction" : "Prompt";
             if (edit && !imageSelect.options.length) loadInputImages();
-            if (edit) renderCropRect();
+            renderCropRect();
             scheduleFitNote();
         }
 
@@ -1243,7 +1491,10 @@
             if (currentKind() === "edit") {
                 if (remoteImage) payload.remote_image = remoteImage;
                 else payload.image = imageSelect.value;
-                if (cropRect) payload.rect = cropRect;
+                if (regions.length) {
+                    payload.regions = regions.map(r => ({ x: r.x, y: r.y, w: r.w, h: r.h,
+                                                          prompt: r.prompt || "" }));
+                }
             }
             return payload;
         }
@@ -1262,7 +1513,8 @@
                 const meta = document.createElement("div");
                 meta.className = "q-meta";
                 meta.textContent = (i + 1) + ". " + j.workflow + "  " +
-                    (j.kind === "edit" ? "(edit)" : (j.width + "x" + j.height)) +
+                    (j.kind === "edit" ? (j.regions > 1 ? "(edit, " + j.regions + " regions)" : "(edit)")
+                                       : (j.width + "x" + j.height)) +
                     "  “" + (j.prompt || "").slice(0, 30) + "”" +
                     (j.basename ? "  → " + j.basename : "");
                 const eta = document.createElement("span");
@@ -1420,7 +1672,7 @@
             if (d.height) document.getElementById("height").value = d.height;
             setCropMode(false);
             clearRemoteImage();
-            cropRect = null;
+            regions = [];
             if (currentKind() === "edit") {
                 // Loaded up front so applyKind below does not start its own
                 // load, which would reset the picker after we set it.
@@ -1434,8 +1686,12 @@
                     }
                     updatePreview();
                 }
-                // After setRemoteImage, which clears any region.
-                cropRect = d.rect || null;
+                // After setRemoteImage, which clears any region. Jobs queued
+                // before regions existed carry a bare rect.
+                regions = d.regions ? d.regions.map(r => ({ ...r }))
+                    : d.rect ? [{ ...d.rect, prompt: "" }] : [];
+                activeRegion = -1;
+                renderCropRect();
             }
             applyKind();
             if (problems.length) showError("Loaded, but " + problems.join("; ") + ".");

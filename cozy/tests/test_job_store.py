@@ -504,3 +504,93 @@ def test_fit_scale_defaults_to_one_for_old_state():
     assert job_store._fit_scale(None) == 1.0
     assert job_store._fit_scale({}) == 1.0
     assert job_store._fit_scale({"scale": 0.25}) == 0.25
+
+
+class _SeqClient(FakeClient):
+    """Completes every submission, returning the next of ``images``."""
+
+    def __init__(self, images):
+        super().__init__([])
+        self._images = list(images)
+        self.prompts = []
+
+    def connect_events(self, client_id):
+        return FakeEvents([{"type": "execution_success",
+                            "data": {"prompt_id": "pid-1"}}])
+
+    def submit(self, graph, client_id):
+        self.prompts.append(graph["2"]["inputs"]["value"])
+        return "pid-1"
+
+    def history(self, prompt_id):
+        return {"pid-1": {"outputs": {"9": {"images": [
+            {"filename": "out.png", "subfolder": "", "type": "output"}]}}}}
+
+    def view(self, filename, subfolder, ftype):
+        return self._images.pop(0)
+
+
+def _edit_workflow(tmp_path):
+    p = tmp_path / "edit.api.json"
+    p.write_text(json.dumps({
+        "_cozy": {"kind": "edit", "prompt_node": "2", "image_node": "1"},
+        "1": {"class_type": "LoadImage", "inputs": {"image": ""}},
+        "2": {"class_type": "PrimitiveStringMultiline", "inputs": {"value": ""}},
+        "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "e"}},
+    }))
+    return str(p)
+
+
+def test_multi_region_run_chains_passes_into_one_composite(tmp_path):
+    src = _src_image(tmp_path)
+    outdir = tmp_path / "out"
+    client = _SeqClient([_png_bytes((32, 32), (255, 0, 0)),
+                         _png_bytes((32, 32), (0, 0, 255))])
+    store = job_store.JobStore(str(tmp_path / "state"), client,
+                               output_dir=str(outdir))
+    regions = [{"x": 0, "y": 0, "w": 64, "h": 64, "prompt": "red"},
+               {"x": 128, "y": 96, "w": 64, "h": 64, "prompt": ""}]
+    assert store.start("edit", _edit_workflow(tmp_path), "main", 400, 800,
+                       image="src.png", source_path=src, regions=regions,
+                       input_dir=str(tmp_path / "in"))
+    st = _wait_idle(store)
+    assert st["job"]["status"] == "success", st["job"]
+    assert client.prompts == ["red", "main"]
+    assert st["regions"] == regions
+    assert st["prompt"] == "main"
+    assert st["crop_output"] is False
+    with Image.open(store.image_path) as im:
+        assert im.getpixel((10, 10)) == (255, 0, 0)
+        assert im.getpixel((150, 120)) == (0, 0, 255)
+        assert im.getpixel((100, 80)) == (10, 20, 30)
+    assert len(os.listdir(str(outdir))) == 1
+    assert [h["pixels"] for h in eta_mod.load_history(str(tmp_path / "state"))] == [
+        64 * 64, 64 * 64]
+    # The run lock is free again.
+    assert store._run_lock.try_acquire()
+
+
+def test_single_region_uses_run_prompt_but_keeps_the_main_prompt(tmp_path):
+    src = _src_image(tmp_path)
+    client = _SeqClient([_png_bytes((64, 64), (255, 0, 0))])
+    store = job_store.JobStore(str(tmp_path / "state"), client)
+    rect = {"x": 0, "y": 0, "w": 64, "h": 64}
+    assert store.start("edit", _edit_workflow(tmp_path), "main", 400, 800,
+                       image="crop/x.png", source_path=src, rect=rect,
+                       regions=[{**rect, "prompt": "hat"}], run_prompt="hat")
+    st = _wait_idle(store)
+    assert st["job"]["status"] == "success"
+    assert client.prompts == ["hat"]
+    assert st["prompt"] == "main"
+    assert st["crop_output"] is True
+
+
+def test_interrupted_multi_region_job_is_not_finalised_from_one_pass(tmp_path):
+    store = job_store.JobStore(str(tmp_path), _done_client(b"X"))
+    state = store._read_raw()
+    state["regions"] = [{"x": 0, "y": 0, "w": 8, "h": 8, "prompt": ""}] * 2
+    state["job"] = {"status": "running", "prompt_id": "pid-1"}
+    store._write_state(state)
+    st = store.read_state()
+    assert st["job"]["status"] == "failed"
+    assert st["job"]["error"] == "interrupted"
