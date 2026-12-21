@@ -68,6 +68,8 @@
                     overflow: hidden; text-overflow: ellipsis; }
   .tag { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--bar-track);
          color: var(--muted); }
+  .hint { font-size: 12px; margin: -4px 0 12px; }
+  #query { flex: 1; min-width: 200px; font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
   .count { font-size: 13px; color: var(--muted); }
   #viewer-modal { position: fixed; inset: 0; z-index: 1000; background: var(--panel);
                   display: none; flex-direction: column; }
@@ -101,13 +103,23 @@
   <section class="panel">
     <h2>Run cleaner</h2>
     <div class="arch-toolbar">
-      <label>Process latest
+      <input id="query" type="search" placeholder="label:Grandparents -in:trash"
+             title="Optional Gmail search query" autocomplete="off" spellcheck="false">
+      <button id="count-btn" title="Count the messages this query matches">Count</button>
+      <span id="count-msg" class="muted"></span>
+    </div>
+    <div class="muted hint">Optional Gmail query (same syntax as the Gmail search box).
+      When set, only matching messages are downloaded and run through the rules
+      &mdash; Archive moves each one to Trash. Leave empty to process the latest messages.</div>
+    <div class="arch-toolbar">
+      <label><span id="num-label-pre">Process latest</span>
         <input id="num-messages" type="number" min="1" value="1000" style="width:90px">
-      messages</label>
+      <span id="num-label-post">messages</span></label>
       <button id="start-btn" class="primary">Start</button>
       <button id="cancel-btn" class="danger" disabled>Cancel</button>
       <span id="run-status" class="s-idle">idle</span>
     </div>
+    <div id="run-query" class="muted hint"></div>
     <div class="bar-wrap">
       <div class="bar-label"><span>Download</span><span id="dl-pct">0 / 0</span></div>
       <div class="bar dl"><i id="dl-bar"></i></div>
@@ -226,23 +238,68 @@ function running(on) {
   $("start-btn").disabled = on;
   $("cancel-btn").disabled = !on;
   $("num-messages").disabled = on;
+  $("query").disabled = on;
+  $("count-btn").disabled = on;
 }
+// With a query the number is an optional cap on the matches (blank = all);
+// without one it is how many of the latest messages to process.
+let savedN = null;
+try { savedN = localStorage.getItem("mail-num"); } catch (e) {}
+function syncNumLabel() {
+  const q = $("query").value.trim();
+  $("num-label-pre").textContent = q ? "Process at most" : "Process latest";
+  $("num-label-post").textContent = q ? "matching messages (blank = all)" : "messages";
+  $("num-messages").placeholder = q ? "all" : "1000";
+  if (q && $("num-messages").value === (savedN || "1000")) $("num-messages").value = "";
+  if (!q && !$("num-messages").value) $("num-messages").value = savedN || "1000";
+}
+$("query").addEventListener("input", () => { $("count-msg").textContent = ""; syncNumLabel(); });
+function showRunQuery(q) {
+  $("run-query").textContent = q ? "Query: " + q : "";
+}
+$("count-btn").onclick = () => {
+  const q = $("query").value.trim();
+  if (!q) { $("count-msg").textContent = "Enter a query first."; return; }
+  $("count-msg").textContent = "Counting…";
+  $("count-btn").disabled = true;
+  fetch(subdomain + "/count", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query: q }),
+  }).then(r => r.json().then(d => ({ ok: r.ok, d }))).then(({ ok, d }) => {
+    if ($("query").value.trim() !== q) return;   // query changed meanwhile
+    $("count-msg").textContent = ok
+      ? d.count.toLocaleString() + " matching message" + (d.count === 1 ? "" : "s")
+      : "Error: " + (d.error || "count failed");
+    $("count-msg").className = ok ? "muted" : "s-failed";
+  }).catch(() => { $("count-msg").textContent = "Error: count failed"; })
+    .finally(() => { $("count-btn").disabled = $("start-btn").disabled; });
+};
 function pollStatus() {
   fetch(subdomain + "/status").then(r => r.json()).then(d => {
     setStatus(d.status || "idle");
     running(d.running);
+    showRunQuery(d.query);
     if (d.running && d.run_id && d.run_id !== lastRunId && !es) {
       lastRunId = d.run_id; attachStream();
     }
   }).catch(() => {});
 }
 $("start-btn").onclick = () => {
-  const n = parseInt($("num-messages").value) || 1000;
-  localStorage.setItem("mail-num", n);
-  resetBars(); clearLog(); setStatus("running"); running(true);
+  const q = $("query").value.trim();
+  let n = parseInt($("num-messages").value) || null;
+  if (q) {
+    if (!confirm("Process every message matching\n\n  " + q + "\n\n" +
+                 (n ? "(at most " + n + ") " : "") +
+                 "through the cleaning rules? Archive moves each one to Trash.")) return;
+  } else {
+    n = n || 1000;
+    savedN = String(n);
+    try { localStorage.setItem("mail-num", n); } catch (e) {}
+  }
+  resetBars(); clearLog(); setStatus("running"); running(true); showRunQuery(q);
   fetch(subdomain + "/run", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ num_messages: n }),
+    body: JSON.stringify({ num_messages: n, query: q }),
   }).then(r => r.json().then(d => ({ ok: r.ok, d }))).then(({ ok, d }) => {
     if (!ok) { appendLog("[" + (d.error || "could not start") + "]"); pollStatus(); return; }
     lastRunId = d.run_id; attachStream();
@@ -336,7 +393,6 @@ $("arch-del").onclick = () => {
 };
 
 // ── Init ────────────────────────────────────────────────────────────────────
-const savedN = localStorage.getItem("mail-num");
 if (savedN) $("num-messages").value = savedN;
 loadRules();
 loadArchives();

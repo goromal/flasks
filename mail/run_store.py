@@ -133,8 +133,9 @@ class RunStore:
 
     # -- running -------------------------------------------------------------
 
-    def start(self, cmd, source="ui"):
-        """Begin a run in a background thread. Returns run_id, or None if busy."""
+    def start(self, cmd, source="ui", query=None):
+        """Begin a run in a background thread. Returns run_id, or None if busy.
+        ``query`` (the run's Gmail search, if any) is recorded in the state."""
         with self._lock:
             if self.read_state().get("status") == "running":
                 return None
@@ -150,6 +151,7 @@ class RunStore:
                 "source": source,
                 "pid": None,
                 "cmd": cmd,
+                "query": query,
                 "started_at": _now(),
                 "finished_at": None,
                 "returncode": None,

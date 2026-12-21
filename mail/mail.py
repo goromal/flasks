@@ -1,4 +1,5 @@
 import argparse
+import json
 import mimetypes
 import os
 import subprocess
@@ -87,6 +88,7 @@ def create_app(subdomain="", gmail_bin="gmail-manager", config_path=DEFAULT_CONF
             "run_id": state.get("run_id"),
             "started_at": state.get("started_at"),
             "finished_at": state.get("finished_at"),
+            "query": state.get("query"),
         })
 
     # -- config CRUD ---------------------------------------------------------
@@ -141,13 +143,38 @@ def create_app(subdomain="", gmail_bin="gmail-manager", config_path=DEFAULT_CONF
     @bp.route("/run", methods=["POST"])
     def run():
         data = request.get_json(silent=True) or {}
-        num_messages = int(data.get("num_messages") or 1000)
+        query = str(data.get("query") or "").strip()
         cmd = [gmail_bin, "process", "--config", config_path,
-               "--archive-root", archive_root, "--num-messages", str(num_messages)]
-        run_id = store.start(cmd)
+               "--archive-root", archive_root]
+        if query:
+            # With a query, num_messages is an optional cap on the matches.
+            cmd += ["--query", query]
+            if data.get("num_messages"):
+                cmd += ["--num-messages", str(int(data["num_messages"]))]
+        else:
+            cmd += ["--num-messages", str(int(data.get("num_messages") or 1000))]
+        run_id = store.start(cmd, query=query or None)
         if run_id is None:
             return jsonify({"error": "a run is already in progress"}), 409
         return jsonify({"started": True, "run_id": run_id}), 202
+
+    @bp.route("/count", methods=["POST"])
+    def count():
+        data = request.get_json(silent=True) or {}
+        query = str(data.get("query") or "").strip()
+        if not query:
+            return jsonify({"error": "query is required"}), 400
+        try:
+            proc = subprocess.run([gmail_bin, "count", "--query", query],
+                                  capture_output=True, text=True, timeout=300)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return jsonify({"error": str(e)}), 500
+        try:
+            return jsonify({"query": query,
+                            "count": int(json.loads(proc.stdout)["count"])})
+        except (ValueError, KeyError, TypeError):
+            err = (proc.stderr or proc.stdout or "count failed").strip()
+            return jsonify({"error": err[-500:]}), 500
 
     @bp.route("/cancel", methods=["POST"])
     def cancel():
