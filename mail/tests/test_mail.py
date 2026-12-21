@@ -105,6 +105,63 @@ def test_run_passes_num_messages_to_binary(tmp_path):
     assert "42" in marker.read_text()
 
 
+def args_client(tmp_path):
+    # the fake binary writes one argv element per line, so a query containing
+    # spaces must arrive as a single line (a single argv element)
+    marker = tmp_path / "args.txt"
+    script = (f'for a in "$@"; do echo "$a"; done > {marker}; '
+              'echo \'{"summary": {}, "count": 604}\'')
+    return make_client(tmp_path, gmail_script=script), marker
+
+
+def test_run_without_query_is_unchanged(tmp_path):
+    client, marker = args_client(tmp_path)
+    client.post("/run", json={"num_messages": 42})
+    wait_status(client, "success")
+    args = marker.read_text().splitlines()
+    assert "--query" not in args
+    assert args[args.index("--num-messages") + 1] == "42"
+    assert client.get("/status").get_json()["query"] is None
+
+
+def test_run_passes_query_as_one_argument(tmp_path):
+    client, marker = args_client(tmp_path)
+    q = "label:Grandparents -in:trash before:2024/09/14"
+    client.post("/run", json={"query": "  " + q + " "})
+    wait_status(client, "success")
+    args = marker.read_text().splitlines()
+    assert args[args.index("--query") + 1] == q
+    assert "--num-messages" not in args  # no cap unless asked
+    assert client.get("/status").get_json()["query"] == q
+
+
+def test_run_query_with_cap(tmp_path):
+    client, marker = args_client(tmp_path)
+    client.post("/run", json={"query": "label:X", "num_messages": 7})
+    wait_status(client, "success")
+    args = marker.read_text().splitlines()
+    assert args[args.index("--num-messages") + 1] == "7"
+
+
+def test_count_returns_matches(tmp_path):
+    client, marker = args_client(tmp_path)
+    resp = client.post("/count", json={"query": "label:Grandparents -in:trash"})
+    assert resp.get_json() == {"query": "label:Grandparents -in:trash", "count": 604}
+    assert marker.read_text().splitlines() == [
+        "count", "--query", "label:Grandparents -in:trash"]
+
+
+def test_count_requires_query(tmp_path):
+    assert make_client(tmp_path).post("/count", json={}).status_code == 400
+
+
+def test_count_reports_failure(tmp_path):
+    client = make_client(tmp_path, gmail_script="echo boom >&2; exit 1")
+    resp = client.post("/count", json={"query": "label:X"})
+    assert resp.status_code == 500
+    assert "boom" in resp.get_json()["error"]
+
+
 def test_second_run_while_running_returns_409(tmp_path):
     client = make_client(tmp_path, gmail_script="sleep 5")
     assert client.post("/run", json={}).status_code == 202
