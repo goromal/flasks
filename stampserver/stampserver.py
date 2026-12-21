@@ -423,7 +423,7 @@ def index():
     res, msg = stampserver.load()
     stamps = stampserver.getstamps()
     listing = _listing()
-    page = dict(root="", stamps=stamps, views=views_index(listing), **picker_context(listing, []))
+    page = dict(root="", stamps=stamps, views=views_index(listing), stamp_paths=stamp_paths(listing))
     if not res:
         return _render(err=True, msg=msg, file="", ftype="", nleft="?", **page)
     file, ftype, numleft = stampserver.getfile()
@@ -435,21 +435,9 @@ def _listing():
 def _render(**context):
     return flask.render_template("index.html", urlroot=urlroot, datadir=current_datadir(), **context)
 
-def picker_context(listing, path):
-    """Choices for the stamp picker under the stamp text field, for a file
-    stamped `path`: the stamps it could be restamped to at its own level
-    (relative), and every stamp path in the index (absolute)."""
-    level, current = path[:-1], path[-1:]
-    relative = [] if "" in level else [
-        dict(name=child, count=count)
-        for child, count in substamp_counts(listing, level).items()
-        if child and [child] != current
-    ]
-    return dict(picker_relative=relative, picker_level=join_stamp_path(level), stamp_paths=stamp_paths(listing))
-
 def stamp_paths(listing):
     """Every navigable stamp path in depth-first index order, for the
-    absolute stamp picker and the view editor."""
+    stamp picker and the view editor."""
     def flatten(nodes):
         for node in nodes:
             if "" in node["path"]:
@@ -675,7 +663,7 @@ def stamped(stamp=""):
         delete_url=urlroot + "delete-stamp/" + stamp_token(path),
         crumbs=[(segment or "(empty)", restamp_url(path[:i + 1])) for i, segment in enumerate(path)],
         substamps=substamps,
-        **picker_context(listing, path),
+        stamp_paths=stamp_paths(listing),
     )
     if not res:
         return _render(err=True, msg=msg, file="", ftype="", root=root, nleft="?", stamps=[], **tree)
@@ -731,7 +719,7 @@ def view(name):
     file_stamp = parse_stamped(file)[0]
     return _render(err=False, msg="", file=file_url(file, ftype), filepath=file_path(file), ftype=ftype,
                    nleft=str(numleft), stamp_path=file_stamp, file_stamp=join_stamp_path(file_stamp),
-                   **picker_context(listing, file_stamp), **page)
+                   stamp_paths=stamp_paths(listing), **page)
 
 
 @bp.route("/views/save", methods=["POST"])
