@@ -683,20 +683,6 @@
         .stamp-picker { margin: -12px 0 16px; font-size: 0.95rem; }
         .stamp-picker summary { cursor: pointer; width: fit-content; color: #4e73df; font-weight: 500; }
         .picker-body { margin-top: 10px; padding: 12px; border: 2px solid #e9ecef; border-radius: 8px; }
-        .picker-modes { display: flex; gap: 6px; margin-bottom: 10px; }
-        .picker-modes button {
-            flex: 1;
-            border: 2px solid #ced4da;
-            background: #fff;
-            color: #495057;
-            border-radius: 8px;
-            padding: 8px;
-            font-family: inherit;
-            font-size: 0.9rem;
-            font-weight: 500;
-            cursor: pointer;
-        }
-        .picker-modes button[aria-pressed="true"] { border-color: #4e73df; background: #4e73df; color: #fff; }
         .picker-hint { margin: 0 0 8px; color: #6c757d; font-size: 0.85rem; }
         .picker-list { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow-y: auto; }
         .picker-list li { border-bottom: 1px solid #e9ecef; }
@@ -1331,11 +1317,7 @@
             <details class="stamp-picker" id="stampPicker">
                 <summary>Pick an existing stamp</summary>
                 <div class="picker-body">
-                    <div class="picker-modes">
-                        <button type="button" data-mode="relative" aria-pressed="true" onclick="setPickerMode('relative')">Relative</button>
-                        <button type="button" data-mode="absolute" aria-pressed="false" onclick="setPickerMode('absolute')">Absolute</button>
-                    </div>
-                    <p class="picker-hint" id="pickerHint"></p>
+                    <p class="picker-hint">Any stamp path; replaces the whole stamp path.</p>
                     <input type="search" id="pickerFilter" class="stamp-search" placeholder="Filter stamps…"
                            autocomplete="off" spellcheck="false" oninput="renderPicker()">
                     <ul id="pickerList" class="picker-list"></ul>
@@ -1772,15 +1754,10 @@
         })();
 
         // ===== STAMP PICKER =====
-        // Fills the stamp text from an existing stamp. Relative picks a stamp at
-        // this file's own level (a single segment, like typing it); absolute picks
-        // any stamp path and replaces the file's whole stamp path, which the hidden
-        // path_mode field tells the server.
+        // Fills the stamp text with an existing path and replaces the file's
+        // whole stamp path, which the hidden path_mode field tells the server.
 
-        const PICKER_RELATIVE = {{ (picker_relative or []) | tojson }};
         const PICKER_ABSOLUTE = {{ (stamp_paths or []) | tojson }};
-        const PICKER_LEVEL = {{ (picker_level or '') | tojson }};
-        let _pickerMode = 'relative';
 
         function setPathMode(mode) {
             const input = document.getElementById('pathMode');
@@ -1789,22 +1766,10 @@
             document.getElementById('absoluteBadge').hidden = mode !== 'absolute';
         }
 
-        function setPickerMode(mode) {
-            _pickerMode = mode;
-            document.querySelectorAll('.picker-modes button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
-            renderPicker();
-        }
-
         function renderPicker() {
             const list = document.getElementById('pickerList');
             if (!list) return;
-            const relative = _pickerMode === 'relative';
-            document.getElementById('pickerHint').textContent = relative
-                ? (PICKER_LEVEL ? `Stamps under “${PICKER_LEVEL}”, this file's level.` : 'Top-level stamps.')
-                : 'Any stamp path; replaces the whole stamp path.';
-            const items = relative
-                ? PICKER_RELATIVE.map(r => ({ value: r.name, label: r.name, count: r.count, depth: 0 }))
-                : PICKER_ABSOLUTE.map(a => ({ value: a.path, label: a.path, count: a.count, depth: a.depth }));
+            const items = PICKER_ABSOLUTE.map(a => ({ value: a.path, label: a.path, count: a.count, depth: a.depth }));
             const q = document.getElementById('pickerFilter').value.trim().toLowerCase();
             let shown = items;
             if (q) {
@@ -1833,7 +1798,7 @@
                 btn.append(label, count);
                 btn.addEventListener('click', () => {
                     document.getElementById('text').value = it.value;
-                    setPathMode(relative ? 'relative' : 'absolute');
+                    setPathMode('absolute');
                     document.getElementById('stampPicker').open = false;
                 });
                 li.append(btn);
