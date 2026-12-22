@@ -11,7 +11,7 @@ from flask import Blueprint, Flask, jsonify, render_template, request
 
 # rcrsync commands by data direction. A bisync moves data both ways.
 PUSH_OPS = {"override", "mirror", "sync"}
-PULL_OPS = {"init", "copy", "sync"}
+PULL_OPS = {"init", "copy", "sync", "restore"}
 RUN_OPS = ("sync", "copy", "override", "mirror", "init")
 LOG_LIMIT = 64 * 1024
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
