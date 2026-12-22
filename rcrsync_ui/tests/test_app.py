@@ -55,6 +55,16 @@ def test_push_and_pull_are_tracked_separately(env):
     assert d["subdirs"][0]["last_push"] is None
 
 
+def test_restore_counts_as_a_pull(env):
+    cfg, hist, _, _ = env
+    _write(hist,
+           {"ts": 100, "op": "override", "dir": "data", "subdir": "tester", "ok": True},
+           {"ts": 200, "op": "restore", "dir": "data", "subdir": "tester", "ok": True})
+    d = _dir(rcrsync_ui.summarize(cfg), "data")
+    assert d["last_pull"]["op"] == "restore"
+    assert d["last_push"]["ts"] == 100
+
+
 def test_sync_counts_both_ways_and_clears_failure(env):
     cfg, hist, _, _ = env
     _write(hist,

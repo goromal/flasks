@@ -85,7 +85,7 @@
   const jobEl = document.getElementById("job");
   const errEl = document.getElementById("error");
   const STALE_S = 7 * 86400;
-  const OP_LABEL = { sync: "sync", copy: "pull (copy)", init: "init", override: "push (override)", mirror: "mirror" };
+  const OP_LABEL = { sync: "sync", copy: "pull (copy)", init: "init", override: "push (override)", mirror: "mirror", restore: "restore (anix-state)" };
   let running = false, built = false, serverSkew = 0, lastJobId = null, timer = null;
 
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
