@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Daily Tactical Page</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="{{ url_for('static', filename='style.css') }}" rel="stylesheet">
+    <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}">
+</head>
+
+<script>
+    document.addEventListener('DOMContentLoaded', function () {
+        document.querySelectorAll('.clock-toggle-btn').forEach(btn => {
+            updateClockButtonAppearance(btn);  // Set initial style
+
+            btn.addEventListener('click', function () {
+                const category = btn.dataset.category;
+                const state = btn.dataset.state;
+                const action = state === 'in' ? 'clock_out' : 'clock_in';
+
+                fetch('api/clock', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ category, action })
+                })
+                    .then(res => res.json())
+                    .then(data => {
+                        if (data.success) {
+                            // Flip state
+                            const newState = action === 'clock_in' ? 'in' : 'out';
+                            btn.dataset.state = newState;
+                            updateClockButtonAppearance(btn);
+
+                            const now = new Date().toLocaleTimeString();
+                            const statusEl = document.getElementById(`status-${category}`);
+                            const colorClass = newState === 'in' ? 'text-success' : 'text-danger';
+                            statusEl.innerHTML = `Status: <span class="fw-bold ${colorClass}">${newState === 'in' ? 'In' : 'Out'}</span> (${now})`;
+                        }
+                    });
+            });
+        });
+
+        function updateClockButtonAppearance(btn) {
+            const state = btn.dataset.state;
+            if (state === 'in') {
+                btn.classList.remove('btn-success');
+                btn.classList.add('btn-danger');
+                btn.textContent = 'Clock Out';
+            } else {
+                btn.classList.remove('btn-danger');
+                btn.classList.add('btn-success');
+                btn.textContent = 'Clock In';
+            }
+        }
+    });
+
+</script>
+
+<body class="container py-4">
+
+    <h1 class="mb-4">Daily Tactical Page</h1>
+
+    <img class="tactical-diagram" src="https://raw.githubusercontent.com/goromal/anixdata/refs/heads/master/data/img/itar.svg"
+        alt="Triage, Action, Result tactical workflow" />
+
+    <br><br>
+
+    <!-- <div class="mb-5">
+        <h3>Clock In / Out</h3>
+        {% for cat in ["Triage", "Action", "Result"] %}
+        <div class="border p-3 rounded">
+            <div class="row mb-5">
+                <div class="col-md-6">
+                    <h5>{{ cat }}</h5>
+                    {% set is_in = clock_state[cat]['state'] == 'in' %}
+                    <button class="btn clock-toggle-btn" id="clock-btn-{{ cat }}" data-category="{{ cat }}"
+                        data-state="{{ clock_state[cat]['state'] }}">
+                        {{ "Clock Out" if is_in else "Clock In" }}
+                    </button>
+                </div>
+                <div class="col-md-6">
+                    <ul>
+                        {% for l in tar_links[cat] %}
+                        <li><a href="{{ l[1] }}">{{ l[0] }}</a></li>
+                        {% endfor %}
+                    </ul>
+                </div>
+            </div>
+        </div>
+        {% endfor %}
+    </div> -->
+
+    <!-- <h3 class=" mt-4">This Week's TAR Summary ({{ weekly_total|sigfig }} hours)</h3>
+    <div class="progress" style="height: 30px;">
+        {% set colors = {'Triage': 'bg-primary', 'Action': 'bg-success', 'Result':
+        'bg-warning'} %}
+        {% for cat in ['Triage', 'Action', 'Result'] %}
+        {% set value = weekly_hours.get(cat, 0)|sigfig %}
+        {% if weekly_total > 0 %}
+        {% set width = ((value|float) / weekly_total) * 100 %}
+        {% else %}
+        {% set width = 0 %}
+        {% endif %}
+        <div class="progress-bar {{ colors[cat] }}" role="progressbar" style="width: {{ width }}%"
+            aria-valuenow="{{ value }}" aria-valuemin="0" aria-valuemax="{{ weekly_total }}">
+            {{ cat }} ({{ value }}h)
+        </div>
+        {% endfor %}
+    </div>
+
+    <br><br> -->
+
+    <!-- <div class="row mb-5">
+        <div class="col-md-6">
+            <h3>Today's Tasks ({{ today_tasks.tasks|length }})</h3>
+            <ul class="list-group">
+                {% for task in today_tasks.tasks %}
+                <li class="list-group-item">{{ task }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+        <div class="col-md-6">
+            <h3>Tomorrow's Tasks ({{ tomorrow_tasks.tasks|length }})</h3>
+            <ul class="list-group">
+                {% for task in tomorrow_tasks.tasks %}
+                <li class="list-group-item">{{ task }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+    </div> -->
+
+    <!-- <div class="mb-5">
+        <h3>Quote of the Day</h3>
+        <blockquote class="blockquote">
+            <p class="mb-0">{{ quote.quote }}</p>
+            <br>
+            <footer class="blockquote-footer">{{ quote.author }}</footer>
+        </blockquote>
+    </div>
+
+    <div class="mb-5">
+        <h3>Word of the Day: {{ vocab.word }}</h3>
+        <p>{{ vocab.definition }}</p>
+    </div>
+
+    <div class="mb-5">
+        <h3>Journal Entry - {{ journal.date }}</h3>
+        <p>{{ journal.entry }}</p>
+    </div>
+
+    <div class="mb-5">
+        <h3>Wiki Link of the Day</h3>
+        <a href="{{ wiki_url.url }}" target="_blank" rel="noopener noreferrer">{{ wiki_url.url }}</a>
+    </div> -->
+
+    <section class="survey-results survey-range-{{ selected_days }} mb-5" style="--result-days: {{ selected_days }};">
+        <div class="survey-results-header">
+            <div>
+                <p class="survey-eyebrow">Survey results</p>
+                <h3>Behavioral Trends</h3>
+                <p class="survey-subtitle">Each row runs from oldest to newest. Section colors summarize recent answers,
+                    with newer answers carrying more weight.</p>
+            </div>
+            <form class="range-picker" method="get">
+                <label for="survey-range">Time range</label>
+                <select id="survey-range" name="days" class="form-select" onchange="this.form.submit()">
+                    <option value="7" {% if selected_days==7 %}selected{% endif %}>Past week</option>
+                    <option value="14" {% if selected_days==14 %}selected{% endif %}>Past two weeks</option>
+                    <option value="30" {% if selected_days==30 %}selected{% endif %}>Past month</option>
+                </select>
+                <input type="hidden" name="usage_days" value="{{ usage_days }}">
+                <input type="hidden" name="usage_device" value="{{ usage_device }}">
+                <noscript><button class="btn btn-primary" type="submit">Apply</button></noscript>
+            </form>
+        </div>
+
+        <div class="survey-legend" aria-label="Result legend">
+            <span><i class="dot dot-red"></i>No credit</span>
+            <span><i class="dot dot-yellow"></i>Partial</span>
+            <span><i class="dot dot-green"></i>Full credit</span>
+            <span><i class="dot dot-empty"></i>No response</span>
+        </div>
+
+        {% for survey, section in survey_visualization.items() %}
+        <article class="survey-section survey-section-{{ section.tone }}">
+            <header class="survey-section-header">
+                <h4>{{ survey }}</h4>
+                <span class="survey-summary">{{ section.summary }}{% if section.score != None %} · {{ "%.1f"|format(section.score) }}/3{% endif %}</span>
+            </header>
+
+            <div class="survey-date-span" aria-hidden="true">
+                <div class="survey-date-axis">
+                    <time>{{ date_range[0].strftime('%b %-d') }}</time>
+                    <span>Older → Newer</span>
+                    <time>{{ date_range[-1].strftime('%b %-d') }}</time>
+                </div>
+            </div>
+            {% for q in section.questions %}
+            <div class="survey-question">
+                <div class="question-label">{{ q.question }}</div>
+                <div class="dot-grid">
+                    {% for result in q.results %}
+                    {% set v = result.value %}
+                    <i class="dot
+                            {% if v == None or v == 0 %} dot-empty
+                            {% elif v == 1 %} dot-red
+                            {% elif v == 2 %} dot-yellow
+                            {% elif v == 3 %} dot-green
+                            {% endif %}"
+                        title="{{ result.date.strftime('%b %-d') }}: {% if v == 1 %}No credit{% elif v == 2 %}Partial credit{% elif v == 3 %}Full credit{% else %}No response{% endif %}"></i>
+                    {% endfor %}
+                </div>
+            </div>
+            {% endfor %}
+        </article>
+        {% else %}
+        <div class="survey-empty">No survey results yet for this time range.</div>
+        {% endfor %}
+    </section>
+
+    <section class="survey-results usage-results mb-5" id="usage">
+        <div class="survey-results-header">
+            <div>
+                <p class="survey-eyebrow">UI usage</p>
+                <h3>Where Your Time Goes</h3>
+                <p class="survey-subtitle">Active time in each web UI across
+                    {% if usage.hosts %}{{ usage.hosts|join(", ") }}{% else %}your machines{% endif %}, counted
+                    while a page is visible and in use.</p>
+            </div>
+            <form class="usage-pickers" method="get" action="#usage">
+                <input type="hidden" name="days" value="{{ selected_days }}">
+                <div class="range-picker">
+                    <label for="usage-range">Time range</label>
+                    <select id="usage-range" name="usage_days" class="form-select" onchange="this.form.submit()">
+                        {% for d, label in [(1, "Past day"), (7, "Past week"), (30, "Past month"), (90, "Past 3 months"), (365, "Past year")] %}
+                        <option value="{{ d }}" {% if usage_days==d %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="range-picker">
+                    <label for="usage-device">Device</label>
+                    <select id="usage-device" name="usage_device" class="form-select" onchange="this.form.submit()">
+                        {% for d, label in [("all", "All devices"), ("desktop", "Desktop"), ("mobile", "Mobile")] %}
+                        <option value="{{ d }}" {% if usage_device==d %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <noscript><button class="btn btn-primary" type="submit">Apply</button></noscript>
+            </form>
+        </div>
+
+        {% set device_total = usage.devices|sum(attribute="seconds") %}
+        <div class="usage-stats">
+            <div class="usage-stat">
+                <span class="usage-stat-label">Active time</span>
+                <span class="usage-stat-value" data-seconds="{{ usage.total }}"></span>
+            </div>
+            {% for d in usage.devices %}
+            <div class="usage-stat">
+                <span class="usage-stat-label">{{ d.label|capitalize }}</span>
+                <span class="usage-stat-value">{% if device_total %}{{ (100 * d.seconds / device_total)|round|int }}%{% else %}—{% endif %}</span>
+                <span class="usage-stat-note" data-seconds="{{ d.seconds }}"></span>
+            </div>
+            {% endfor %}
+        </div>
+
+        {% if usage.total %}
+        <div class="usage-grid">
+            <figure class="usage-chart" data-key="overview">
+                <figcaption>By category</figcaption>
+            </figure>
+            {% for c in usage.categories %}
+            <figure class="usage-chart" data-key="{{ c.label }}">
+                <figcaption>{{ c.label }}</figcaption>
+            </figure>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="survey-empty">No UI usage recorded for this time range{% if usage_device != "all" %} on {{ usage_device }}{% endif %}.</div>
+        {% endif %}
+        <div class="usage-tooltip" role="tooltip" hidden></div>
+    </section>
+
+    <script>
+        (function () {
+            const usage = {{ usage|tojson }};
+            // Fixed category hues (validated categorical slots 1-3); a category's
+            // own pie shades its hue from largest service to smallest, so slices
+            // read as that category's share ranking rather than new identities.
+            const CATEGORY_COLORS = { Aspiration: "#2a78d6", Content: "#eb6834", Utilities: "#1baf7a" };
+            const OTHER_COLOR = "#b9c4cc";
+            const SHADE_STEPS = [0, 0.22, 0.4, 0.55, 0.68];
+
+            function fmt(seconds) {
+                const m = Math.round(seconds / 60);
+                if (m < 60) return m + "m";
+                const h = Math.floor(m / 60), r = m % 60;
+                return r ? h + "h " + r + "m" : h + "h";
+            }
+            function tint(hex, t) {
+                const n = parseInt(hex.slice(1), 16);
+                const ch = [n >> 16, (n >> 8) & 255, n & 255].map(v => Math.round(v + (255 - v) * t));
+                return "#" + ch.map(v => v.toString(16).padStart(2, "0")).join("");
+            }
+            document.querySelectorAll("[data-seconds]").forEach(el => { el.textContent = fmt(+el.dataset.seconds); });
+
+            const tooltip = document.querySelector(".usage-tooltip");
+            function showTip(evt, slice, total) {
+                const pct = Math.round(100 * slice.seconds / total);
+                tooltip.innerHTML = "";
+                const title = document.createElement("strong");
+                title.textContent = slice.label;
+                tooltip.appendChild(title);
+                tooltip.appendChild(document.createTextNode(" " + fmt(slice.seconds) + " · " + pct + "%"));
+                if (slice.members) {
+                    const m = document.createElement("div");
+                    m.className = "usage-tooltip-members";
+                    m.textContent = slice.members.join(", ");
+                    tooltip.appendChild(m);
+                }
+                tooltip.hidden = false;
+                const pad = 14, w = tooltip.offsetWidth, h = tooltip.offsetHeight;
+                let x = evt.clientX + pad, y = evt.clientY + pad;
+                if (x + w > window.innerWidth - 8) x = evt.clientX - w - pad;
+                if (y + h > window.innerHeight - 8) y = evt.clientY - h - pad;
+                tooltip.style.left = Math.max(8, x) + "px";
+                tooltip.style.top = Math.max(8, y) + "px";
+            }
+            function hideTip() { tooltip.hidden = true; }
+
+            const SVG = "http://www.w3.org/2000/svg";
+            function arc(cx, cy, r0, r1, a0, a1) {
+                const p = (r, a) => [cx + r * Math.sin(a), cy - r * Math.cos(a)];
+                const large = a1 - a0 > Math.PI ? 1 : 0;
+                const [x0, y0] = p(r1, a0), [x1, y1] = p(r1, a1), [x2, y2] = p(r0, a1), [x3, y3] = p(r0, a0);
+                return `M${x0} ${y0}A${r1} ${r1} 0 ${large} 1 ${x1} ${y1}L${x2} ${y2}A${r0} ${r0} 0 ${large} 0 ${x3} ${y3}Z`;
+            }
+            function donut(fig, slices, colors) {
+                const total = slices.reduce((t, s) => t + s.seconds, 0);
+                const svg = document.createElementNS(SVG, "svg");
+                svg.setAttribute("viewBox", "0 0 200 200");
+                svg.setAttribute("class", "usage-donut");
+                svg.setAttribute("role", "img");
+                svg.setAttribute("aria-label", fig.querySelector("figcaption").textContent + ": " +
+                    slices.map(s => s.label + " " + fmt(s.seconds)).join(", "));
+                if (!total) {
+                    const ring = document.createElementNS(SVG, "circle");
+                    Object.entries({ cx: 100, cy: 100, r: 72, fill: "none", stroke: "#e9eef2", "stroke-width": 36 })
+                        .forEach(([k, v]) => ring.setAttribute(k, v));
+                    svg.appendChild(ring);
+                }
+                let a = 0;
+                slices.forEach((s, i) => {
+                    if (!s.seconds) return;
+                    const sweep = 2 * Math.PI * s.seconds / total;
+                    const path = document.createElementNS(SVG, "path");
+                    // A lone slice is a full ring; an arc from 0 to 2π would collapse.
+                    path.setAttribute("d", sweep >= 2 * Math.PI - 1e-6
+                        ? arc(100, 100, 54, 90, 0, Math.PI) + arc(100, 100, 54, 90, Math.PI, 2 * Math.PI - 1e-6)
+                        : arc(100, 100, 54, 90, a, a + sweep));
+                    path.setAttribute("fill", colors[i]);
+                    path.setAttribute("class", "usage-slice");
+                    path.addEventListener("pointermove", e => showTip(e, s, total));
+                    path.addEventListener("pointerleave", hideTip);
+                    svg.appendChild(path);
+                    a += sweep;
+                });
+                const center = document.createElementNS(SVG, "text");
+                center.setAttribute("x", 100);
+                center.setAttribute("y", 106);
+                center.setAttribute("class", "usage-donut-total");
+                center.textContent = total ? fmt(total) : "—";
+                svg.appendChild(center);
+                fig.appendChild(svg);
+
+                const legend = document.createElement("ul");
+                legend.className = "usage-legend";
+                slices.forEach((s, i) => {
+                    const li = document.createElement("li");
+                    const sw = document.createElement("i");
+                    sw.style.background = colors[i];
+                    const name = document.createElement("span");
+                    name.className = "usage-legend-name";
+                    name.textContent = s.label;
+                    if (s.members) name.title = s.members.join(", ");
+                    const val = document.createElement("span");
+                    val.className = "usage-legend-value";
+                    val.textContent = fmt(s.seconds) + (total ? " · " + Math.round(100 * s.seconds / total) + "%" : "");
+                    li.append(sw, name, val);
+                    legend.appendChild(li);
+                });
+                if (!slices.length) {
+                    const li = document.createElement("li");
+                    li.className = "usage-legend-empty";
+                    li.textContent = "No usage";
+                    legend.appendChild(li);
+                }
+                fig.appendChild(legend);
+            }
+
+            document.querySelectorAll(".usage-chart").forEach(fig => {
+                const key = fig.dataset.key;
+                if (key === "overview") {
+                    donut(fig, usage.categories, usage.categories.map(c => CATEGORY_COLORS[c.label]));
+                } else {
+                    const slices = usage.services[key] || [];
+                    donut(fig, slices, slices.map((s, i) =>
+                        s.members ? OTHER_COLOR : tint(CATEGORY_COLORS[key], SHADE_STEPS[i] ?? 0.75)));
+                }
+            });
+        })();
+    </script>
+
+    <div class="mb-5">
+        <h3>Behavioral Feedback</h3>
+        <ul class="list-group">
+            {% for survey in surveys %}
+            <li class="list-group-item"><a href="{{ survey.link }}" target="_blank" rel="noopener noreferrer">{{
+                    survey.name }}</a></li>
+            {% endfor %}
+        </ul>
+    </div>
+
+</body>
+
+</html>
