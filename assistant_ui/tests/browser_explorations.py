@@ -20,7 +20,7 @@ class ExplorationsBrowserTest(unittest.TestCase):
             browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
             for width in (1440, 390):
                 with self.subTest(width=width):
-                    page = browser.new_page(viewport={"width": width, "height": 850})
+                    page = browser.new_page(viewport={"width": width, "height": 850 if width > 1100 else 600})
                     sessions = [{"name": PARENT, "agent": "codex", "title": "Main plan", "created": 1}]
                     sends = []
                     terminal_loads = []
@@ -72,8 +72,12 @@ class ExplorationsBrowserTest(unittest.TestCase):
                     page.get_by_role("button", name="Explore separately").click()
                     page.get_by_role("dialog").get_by_role("textbox").fill("Costs")
                     page.get_by_role("button", name="Start exploration", exact=True).click()
-                    page.get_by_role("button", name="Bring back takeaway", exact=True).wait_for()
+                    page.get_by_role("button", name="← Main conversation", exact=True).wait_for()
                     self.assertEqual(page.locator(".conversation-view:visible").count(), 2 if width > 1100 else 1)
+                    if width < 700:
+                        toolbar = page.locator(".conversation-view").last.locator(".conversation-toolbar")
+                        self.assertLessEqual(toolbar.bounding_box()["height"], 52)
+                        self.assertGreaterEqual(page.locator(".conversation-view").last.locator("iframe").bounding_box()["height"], 300)
                     if width > 1100:
                         context = page.locator(".parent-context")
                         context.evaluate("node => node.style.width = '320px'")
@@ -86,6 +90,9 @@ class ExplorationsBrowserTest(unittest.TestCase):
                         self.assertGreater(page.locator(".conversation-view").first.bounding_box()["width"], 320)
                     page.locator(".list .exploration .open").click()
                     self.assertEqual(child_input.input_value(), "Child draft")
+                    if width < 700:
+                        page.get_by_role("button", name="Exploration actions", exact=True).click()
+                        page.wait_for_timeout(3200)  # Session polling must not dismiss the menu.
                     page.get_by_role("button", name="Bring back takeaway", exact=True).click()
                     page.get_by_role("dialog").get_by_role("textbox").fill("Choose option B.")
                     page.get_by_role("button", name="Add to main draft", exact=True).click()
@@ -93,6 +100,8 @@ class ExplorationsBrowserTest(unittest.TestCase):
                     self.assertEqual(sends, [])
                     self.assertEqual(len(terminal_loads), 2, "Navigation must not reload the parent terminal")
                     page.locator(".list .exploration .open").click()
+                    if width < 700:
+                        page.get_by_role("button", name="Exploration actions", exact=True).click()
                     page.get_by_role("button", name="Keep as conversation", exact=True).click()
                     page.get_by_role("button", name="Explore separately", exact=True).wait_for()
                     self.assertEqual(page.locator(".list .exploration").count(), 0)

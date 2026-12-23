@@ -68,7 +68,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 /* Native resize writes an inline width; it only applies in the split view. */
 .conversation-view:not(.parent-context) { width: auto !important; }
 .conversation-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; border-bottom: 1px solid var(--line); }
-.conversation-toolbar strong { flex: 1 1 100%; overflow-wrap: anywhere; font-size: 14px; }
+.conversation-toolbar strong { flex: 1 1 100%; order: -1; overflow-wrap: anywhere; font-size: 14px; }
+.conversation-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.conversation-menu-toggle, .phone-label { display: none; }
 .conversation-toolbar button, .dialog-actions button, .explorations-toggle {
     border: 1px solid var(--line); border-radius: 6px; background: var(--panel); padding: 8px; color: var(--text);
 }
@@ -115,6 +117,15 @@ button { font: inherit; color: inherit; cursor: pointer; }
    has its own Home link. */
 body.in-session .anix-page-controls { display: none !important; }  /* theirs is !important too */
 @media (max-width: 700px) {
+    .conversation-toolbar { position: relative; flex-wrap: nowrap; gap: 6px; padding: 4px 8px; min-height: 44px; }
+    .conversation-toolbar strong { flex: 1; order: 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+    .conversation-toolbar button { flex: none; min-height: 36px; white-space: nowrap; }
+    .conversation-toolbar .wide-label { display: none; }
+    .conversation-toolbar .phone-label, .conversation-menu-toggle { display: inline; }
+    .conversation-menu-toggle { min-width: 40px; font-size: 20px; line-height: 1; }
+    .conversation-actions { display: none; position: absolute; z-index: 5; right: 8px; top: 100%; width: min(260px, calc(100vw - 24px)); padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px #0006; }
+    .conversation-actions.open { display: flex; flex-direction: column; }
+    .conversation-actions button { min-height: 44px; text-align: left; }
     .app { flex-direction: column; }
     .side {
         width: auto; flex-direction: row; align-items: center; padding: 8px 16px;

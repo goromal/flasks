@@ -7,7 +7,8 @@ snapshot. Subsequent messages stay in their own conversations.
 
 Explorations appear under their parent in the session list. Wide screens show
 the parent beside the exploration; drag the parent's lower-right resize handle
-to adjust its width. Narrow screens show one conversation with a back button.
+to adjust its width. Narrow screens show one conversation with a compact back/topic row; the **⋯**
+menu contains takeaway, keep, and done actions.
 Returning to the main conversation preserves its terminal and message draft.
 
 - **Main conversation** returns without ending the exploration.

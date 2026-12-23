@@ -286,32 +286,51 @@
 
   function renderToolbar(view, s) {
     const parent = parentOf(s);
+    const signature = JSON.stringify([s.title, s.parent, s.fork_state, parent?.name]);
+    if (view.toolbarSignature === signature) return;
+    view.toolbarSignature = signature;
     view.composer.form.inert = s.fork_state === 'starting' || s.fork_state === 'failed';
-    const buttons = [];
-    function action(text, handler) {
-      const button = el('button', { type: 'button', textContent: text });
-      button.addEventListener('click', handler);
-      buttons.push(button);
+    const actions = el('div', { className: 'conversation-actions' });
+    const menu = el('button', { type: 'button', className: 'conversation-menu-toggle', textContent: '⋯' });
+    menu.setAttribute('aria-label', 'Exploration actions');
+    menu.setAttribute('aria-expanded', 'false');
+    const closeMenu = () => { actions.classList.remove('open'); menu.setAttribute('aria-expanded', 'false'); };
+    menu.addEventListener('click', () => {
+      const opened = actions.classList.toggle('open');
+      menu.setAttribute('aria-expanded', String(opened));
+    });
+    function button(text, handler, shortText) {
+      const node = el('button', { type: 'button' });
+      node.setAttribute('aria-label', text);
+      if (shortText) node.append(el('span', { className: 'wide-label', textContent: text }),
+        el('span', { className: 'phone-label', textContent: shortText }));
+      else node.textContent = text;
+      node.addEventListener('click', () => { closeMenu(); handler(); });
+      return node;
     }
-    if (parent) {
-      action('← Main conversation', () => open(parent.name));
-      action('Bring back takeaway', () => takeaway(s));
-    }
+    const status = s.fork_state === 'starting' ? ' · Starting…'
+      : s.fork_state === 'failed' ? ' · Failed to open' : '';
+    const title = el('strong', { textContent: sessionTitle(s) + status, title: sessionTitle(s) + status });
+    const nodes = [];
+    if (parent) nodes.push(button('← Main conversation', () => open(parent.name), '←'));
+    nodes.push(title);
+    if (parent) actions.append(button('Bring back takeaway', () => takeaway(s)));
     if (s.parent) {
-      action('Keep as conversation', async () => {
+      actions.append(button('Keep as conversation', async () => {
         try {
           await api('/sessions/' + encodeURIComponent(s.name) + '/keep', { method: 'POST' });
           await refreshSessions();
           open(s.name);
         } catch (err) { window.alert(err.message); }
-      });
-      action('Done', () => endSession(s));
+      }));
+      actions.append(button('Done', () => endSession(s)));
+      nodes.push(menu, actions);
     } else {
-      action('Explore separately', () => explore(s));
+      nodes.push(button('Explore separately', () => explore(s), 'Explore'));
     }
-    const status = s.fork_state === 'starting' ? ' · Starting exploration…'
-      : s.fork_state === 'failed' ? ' · Could not open exploration; end it and try again.' : '';
-    view.toolbar.replaceChildren(el('strong', { textContent: sessionTitle(s) + status }), ...buttons);
+    view.toolbar.onkeydown = (event) => { if (event.key === 'Escape') { closeMenu(); menu.focus(); } };
+    view.toolbar.onfocusout = (event) => { if (!view.toolbar.contains(event.relatedTarget)) closeMenu(); };
+    view.toolbar.replaceChildren(...nodes);
   }
 
   function layoutViews() {
