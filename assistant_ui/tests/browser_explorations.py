@@ -74,10 +74,16 @@ class ExplorationsBrowserTest(unittest.TestCase):
                     page.get_by_role("button", name="Start exploration", exact=True).click()
                     page.get_by_role("button", name="Bring back takeaway", exact=True).wait_for()
                     self.assertEqual(page.locator(".conversation-view:visible").count(), 2 if width > 1100 else 1)
+                    if width > 1100:
+                        context = page.locator(".parent-context")
+                        context.evaluate("node => node.style.width = '320px'")
+                        self.assertEqual(round(context.bounding_box()["width"]), 320)
                     child_input = page.locator(".conversation-view").last.locator("textarea")
                     child_input.fill("Child draft")
                     page.get_by_role("button", name="← Main conversation", exact=True).click()
                     self.assertEqual(parent_input.input_value(), "Existing draft")
+                    if width > 1100:
+                        self.assertGreater(page.locator(".conversation-view").first.bounding_box()["width"], 320)
                     page.locator(".list .exploration .open").click()
                     self.assertEqual(child_input.input_value(), "Child draft")
                     page.get_by_role("button", name="Bring back takeaway", exact=True).click()
