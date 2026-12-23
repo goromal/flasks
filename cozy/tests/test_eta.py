@@ -66,3 +66,15 @@ def test_record_trims(tmp_path, monkeypatch):
     hist = eta.load_history(str(tmp_path))
     assert len(hist) == 5
     assert hist[-1]["duration"] == 19.0
+
+
+def test_record_trims_per_workflow(tmp_path, monkeypatch):
+    monkeypatch.setattr(eta, "HISTORY_TRIM", 3)
+    eta.record_completion(str(tmp_path), "rare", 100, 1.0)
+    for i in range(20):
+        eta.record_completion(str(tmp_path), "busy", 100, float(i))
+    eta.record_completion(str(tmp_path), "rare", 100, 2.0)
+    hist = eta.load_history(str(tmp_path))
+    assert [(h["workflow"], h["duration"]) for h in hist] == [
+        ("rare", 1.0), ("busy", 17.0), ("busy", 18.0), ("busy", 19.0),
+        ("rare", 2.0)]

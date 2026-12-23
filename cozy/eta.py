@@ -1,7 +1,8 @@
 """Pure ETA estimation for cozy jobs.
 
 Durations of completed jobs are appended to <state_dir>/history.jsonl, one JSON
-object per line: {workflow, pixels, duration, finished_at}. predict() estimates
+object per line: {workflow, pixels, duration, finished_at}, keeping only the
+latest HISTORY_TRIM samples per workflow. predict() estimates
 a job's total duration from that history as a function of pixel area; blend()
 combines a historical estimate with live progress-bar extrapolation.
 """
@@ -10,7 +11,7 @@ import os
 from datetime import datetime, timezone
 
 HISTORY_FILE = "history.jsonl"
-HISTORY_TRIM = 2000
+HISTORY_TRIM = 200  # samples kept per workflow
 
 
 def now_iso():
@@ -50,13 +51,20 @@ def load_history(state_dir):
 
 
 def record_completion(state_dir, workflow, pixels, duration):
-    """Append one completed-job sample, trimming to HISTORY_TRIM lines."""
+    """Append one completed-job sample, keeping each workflow's latest
+    HISTORY_TRIM samples so busy workflows never evict rarely used ones."""
     entry = {"workflow": workflow, "pixels": int(pixels or 0),
              "duration": float(duration), "finished_at": now_iso()}
     hist = load_history(state_dir)
     hist.append(entry)
-    if len(hist) > HISTORY_TRIM:
-        hist = hist[-HISTORY_TRIM:]
+    counts = {}
+    kept = []
+    for e in reversed(hist):
+        wf = e.get("workflow")
+        counts[wf] = counts.get(wf, 0) + 1
+        if counts[wf] <= HISTORY_TRIM:
+            kept.append(e)
+    hist = kept[::-1]
     tmp = _history_path(state_dir) + ".tmp"
     with open(tmp, "w") as f:
         for e in hist:
