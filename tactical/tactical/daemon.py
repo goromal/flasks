@@ -21,6 +21,7 @@ from aapis.tactical.v1 import tactical_pb2_grpc, tactical_pb2
 
 from tactical.click_types import LogLevel
 from tactical.survey import SURVEY_RANGE_DAYS, build_survey_heatmap
+from tactical.tasks import TodayTasks, apply_order
 from tactical.usage import (
     USAGE_DEVICES,
     USAGE_RANGE_DAYS,
@@ -322,6 +323,17 @@ class TacticalState:
                 rtotal,
             )
 
+    async def getTaskOrder(self, day: str) -> list:
+        async with self._lock:
+            saved = self._data.get("task_order") or {}
+            return list(saved.get("ids", [])) if saved.get("date") == day else []
+
+    async def setTaskOrder(self, day: str, ids: list) -> None:
+        async with self._lock:
+            self._data["task_order"] = {"date": day, "ids": list(ids)}
+            async with aiof.open(self._storage_path, "w") as storage:
+                await storage.write(json.dumps(self._data))
+
     async def incrementPageVisits(self) -> None:
         async with self._lock:
             self._stats.page_visits += 1
@@ -544,7 +556,9 @@ async def serve_grpc(port, state, statsd_port=None):
     await server.wait_for_termination()
 
 
-def create_flask_app(shared_state, subdomain, main_loop, usage_archive):
+def create_flask_app(
+    shared_state, subdomain, main_loop, usage_archive, today_tasks=None
+):
     app = Flask(
         __name__,
         template_folder=os.path.join(BASE_DIR, "templates"),
@@ -553,6 +567,7 @@ def create_flask_app(shared_state, subdomain, main_loop, usage_archive):
     )
     app.secret_key = os.urandom(24)
     db = init_sync_db(shared_state._db_path)
+    today_tasks = today_tasks or TodayTasks()
     bp = Blueprint("tactical", __name__, url_prefix=subdomain)
 
     @bp.route("/", methods=["GET", "POST"])
@@ -624,6 +639,43 @@ def create_flask_app(shared_state, subdomain, main_loop, usage_archive):
             ).result()
             new_state = "out"
         return jsonify(success=True, new_state=new_state)
+
+    @bp.route("/api/tasks", methods=["GET"])
+    def api_tasks():
+        day = date.today().isoformat()
+        try:
+            tasks = today_tasks.fetch()
+        except Exception as e:
+            logging.exception("Unable to fetch today's tasks")
+            return jsonify(error=f"Unable to fetch tasks: {e}"), 502
+        order = asyncio.run_coroutine_threadsafe(
+            shared_state.getTaskOrder(day), main_loop
+        ).result()
+        return jsonify(day=day, tasks=apply_order(tasks, order))
+
+    @bp.route("/api/tasks/order", methods=["POST"])
+    def api_tasks_order():
+        body = request.get_json(silent=True) or {}
+        day, ids = body.get("day"), body.get("ids")
+        if not isinstance(day, str) or not isinstance(ids, list):
+            return jsonify(error="expected {day, ids}"), 400
+        asyncio.run_coroutine_threadsafe(
+            shared_state.setTaskOrder(day, [str(i) for i in ids]), main_loop
+        ).result()
+        return jsonify(success=True)
+
+    @bp.route("/api/tasks/<task_id>/completed", methods=["POST"])
+    def api_task_completed(task_id):
+        body = request.get_json(silent=True) or {}
+        completed = body.get("completed")
+        if not isinstance(completed, bool):
+            return jsonify(error="expected {completed: bool}"), 400
+        try:
+            today_tasks.set_completed(task_id, completed)
+        except Exception as e:
+            logging.exception(f"Unable to update task {task_id}")
+            return jsonify(error=f"Unable to update task: {e}"), 502
+        return jsonify(success=True, completed=completed)
 
     @bp.route("/api/usage/ingest", methods=["POST"])
     def api_usage_ingest():

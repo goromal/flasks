@@ -155,6 +155,190 @@
         <a href="{{ wiki_url.url }}" target="_blank" rel="noopener noreferrer">{{ wiki_url.url }}</a>
     </div> -->
 
+    <section class="survey-results tasks-card mb-5" id="tasks">
+        <div class="survey-results-header">
+            <div>
+                <p class="survey-eyebrow">Today</p>
+                <h3>P0 Tasks <span class="tasks-count" id="tasks-count"></span></h3>
+                <p class="survey-subtitle">Drag the handles into the order you plan to work. Checking a task off
+                    completes it in Google Tasks; the order stays on this page.</p>
+            </div>
+        </div>
+        <ol class="tasks-list" id="tasks-list" aria-live="polite"></ol>
+        <div class="survey-empty" id="tasks-status">Loading today's tasks…</div>
+    </section>
+
+    <div class="reading-grid mb-5">
+        <section class="survey-results reading-card">
+            <p class="survey-eyebrow">Word of the Day</p>
+            {% if vocab.word %}
+            <h3 class="reading-title">{{ vocab.word|trim }}</h3>
+            <p class="reading-body">{{ vocab.definition }}</p>
+            {% else %}
+            <p class="reading-body text-muted">No word yet today.</p>
+            {% endif %}
+        </section>
+        <section class="survey-results reading-card">
+            <p class="survey-eyebrow">Journal Entry{% if journal.date %} · {{ journal.date }}{% endif %}</p>
+            {% if journal.entry %}
+            <p class="reading-body reading-journal">{{ journal.entry|trim }}</p>
+            {% else %}
+            <p class="reading-body text-muted">No journal entry yet today.</p>
+            {% endif %}
+        </section>
+    </div>
+
+    <script>
+        (function () {
+            const list = document.getElementById("tasks-list");
+            const status = document.getElementById("tasks-status");
+            const count = document.getElementById("tasks-count");
+            let day = null;
+
+            function setStatus(text, isError) {
+                status.hidden = !text;
+                status.textContent = text || "";
+                status.classList.toggle("tasks-error", !!isError);
+            }
+            function ids() {
+                return [...list.children].map(li => li.dataset.id);
+            }
+            function updateCount() {
+                const items = [...list.children];
+                const done = items.filter(li => li.classList.contains("done")).length;
+                count.textContent = items.length ? `${done}/${items.length}` : "";
+            }
+            function post(url, body) {
+                return fetch(url, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(body),
+                }).then(res => res.json().then(data => {
+                    if (!res.ok) throw new Error(data.error || res.statusText);
+                    return data;
+                }));
+            }
+            function saveOrder() {
+                post("api/tasks/order", { day, ids: ids() })
+                    .catch(err => setStatus("Couldn't save the order: " + err.message, true));
+            }
+
+            function render(task) {
+                const li = document.createElement("li");
+                li.className = "tasks-item" + (task.completed ? " done" : "");
+                li.dataset.id = task.id;
+
+                const handle = document.createElement("button");
+                handle.type = "button";
+                handle.className = "tasks-handle";
+                handle.setAttribute("aria-label", "Reorder " + task.title + " (arrow keys move it)");
+                handle.textContent = "⋮⋮";
+
+                const box = document.createElement("input");
+                box.type = "checkbox";
+                box.className = "form-check-input";
+                box.id = "task-" + task.id;
+                box.checked = task.completed;
+                const text = document.createElement("div");
+                text.className = "tasks-text";
+                // Only the checkbox and title toggle completion; notes just expand.
+                const title = document.createElement("label");
+                title.className = "tasks-title";
+                title.htmlFor = box.id;
+                title.textContent = task.title;
+                text.appendChild(title);
+                if (task.notes) {
+                    const notes = document.createElement("div");
+                    notes.className = "tasks-notes";
+                    notes.textContent = task.notes;
+                    notes.title = "Show more";
+                    notes.addEventListener("click", () => notes.classList.toggle("expanded"));
+                    text.appendChild(notes);
+                }
+                li.append(handle, box, text);
+
+                box.addEventListener("change", () => {
+                    const completed = box.checked;
+                    box.disabled = true;
+                    li.classList.toggle("done", completed);
+                    updateCount();
+                    post(`api/tasks/${encodeURIComponent(task.id)}/completed`, { completed })
+                        .then(() => setStatus(""))
+                        .catch(err => {
+                            box.checked = !completed;
+                            li.classList.toggle("done", !completed);
+                            updateCount();
+                            setStatus("Couldn't update Google Tasks: " + err.message, true);
+                        })
+                        .finally(() => { box.disabled = false; });
+                });
+                wireDrag(li, handle);
+                return li;
+            }
+
+            // Pointer events rather than HTML5 drag-and-drop so the handle also works on phones.
+            function wireDrag(li, handle) {
+                // Moving the row in the DOM drops pointer capture, so follow the drag on window.
+                let drag = null;
+                const move = e => {
+                    let before = null;
+                    for (const other of list.children) {
+                        if (other === li) continue;
+                        const r = other.getBoundingClientRect();
+                        if (e.clientY < r.top + r.height / 2) { before = other; break; }
+                    }
+                    if (li.nextElementSibling !== before) list.insertBefore(li, before);
+                    li.style.transform = "";
+                    const natural = li.getBoundingClientRect().top;
+                    li.style.transform = `translateY(${e.clientY - drag.grab - natural}px)`;
+                };
+                const end = () => {
+                    window.removeEventListener("pointermove", move);
+                    window.removeEventListener("pointerup", end);
+                    window.removeEventListener("pointercancel", end);
+                    li.style.transform = "";
+                    li.classList.remove("dragging");
+                    if (ids().join() !== drag.before) saveOrder();
+                    drag = null;
+                };
+                handle.addEventListener("pointerdown", e => {
+                    if (drag) return;
+                    e.preventDefault();
+                    drag = { grab: e.clientY - li.getBoundingClientRect().top, before: ids().join() };
+                    li.classList.add("dragging");
+                    window.addEventListener("pointermove", move);
+                    window.addEventListener("pointerup", end);
+                    window.addEventListener("pointercancel", end);
+                });
+                handle.addEventListener("keydown", e => {
+                    if (e.key === "ArrowUp" && li.previousElementSibling) {
+                        list.insertBefore(li, li.previousElementSibling);
+                    } else if (e.key === "ArrowDown" && li.nextElementSibling) {
+                        list.insertBefore(li.nextElementSibling, li);
+                    } else {
+                        return;
+                    }
+                    e.preventDefault();
+                    handle.focus();
+                    saveOrder();
+                });
+            }
+
+            fetch("api/tasks")
+                .then(res => res.json().then(data => {
+                    if (!res.ok) throw new Error(data.error || res.statusText);
+                    return data;
+                }))
+                .then(data => {
+                    day = data.day;
+                    data.tasks.forEach(t => list.appendChild(render(t)));
+                    updateCount();
+                    setStatus(data.tasks.length ? "" : "No P0 tasks due today.");
+                })
+                .catch(err => setStatus("Couldn't load today's tasks: " + err.message, true));
+        })();
+    </script>
+
     <section class="survey-results survey-range-{{ selected_days }} mb-5" style="--result-days: {{ selected_days }};">
         <div class="survey-results-header">
             <div>
