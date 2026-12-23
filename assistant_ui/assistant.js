@@ -14,6 +14,8 @@
   let sessions = [];
   let current = null;
   let timers = [];
+  const views = new Map();
+  const expanded = new Set();
 
   // localStorage can throw (private mode, locked-down webview): best effort only.
   const store = {
@@ -52,6 +54,9 @@
   let teardown = null;
   const show = (...nodes) => {
     if (teardown) { teardown(); teardown = null; }
+    views.forEach((view) => view.cleanup());
+    views.clear();
+    main.classList.remove('split');
     main.replaceChildren(...nodes);
   };
 
@@ -59,7 +64,10 @@
     const headers = { 'Content-Type': 'application/json' };
     if (opts.method && opts.method !== 'GET') headers['X-CSRF-Token'] = csrf;
     const res = await fetch(base + path, { credentials: 'same-origin', ...opts, headers });
-    if (!res.ok) throw Object.assign(new Error(res.statusText), { status: res.status });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw Object.assign(new Error(body.error || res.statusText), { status: res.status });
+    }
     return res.status === 204 ? null : res.json();
   }
 
@@ -122,36 +130,117 @@
     }));
   }
 
+  const sessionTitle = (s) => s.title || label(s.agent) + ' · ' + shortId(s.name);
+  const parentOf = (s) => sessions.find((p) => p.name === s.parent);
+
+  async function endSession(s) {
+    const message = s.parent
+      ? 'End this exploration? Copy any takeaway first. It will be removed from the UI.'
+      : 'End this conversation? Any explorations will remain available separately.';
+    if (!window.confirm(message)) return;
+    try {
+      await api('/sessions/' + encodeURIComponent(s.name), { method: 'DELETE' });
+      const parent = parentOf(s);
+      if (current === s.name) current = parent ? parent.name : null;
+      await refreshSessions();
+      if (current) open(current); else { store.del(SESSION_KEY); idle(); }
+      refreshRepo();
+    } catch (error) { window.alert('Could not end the conversation: ' + error.message); }
+  }
+
   function renderList() {
     if (!sessions.length) {
       list.replaceChildren(el('li', { className: 'empty', textContent: 'No sessions yet.' }));
       return;
     }
-    list.replaceChildren(...sessions.map((s) => {
-      const fallback = label(s.agent) + ' · ' + shortId(s.name);
+    const rows = [];
+    function row(s, child = false) {
       const openBtn = el('button', { type: 'button', className: 'open' },
-        el('b', { textContent: s.title || fallback }),
-        el('small', { textContent: (s.title ? fallback + ' · ' : '') + age(s.created) + (s.attached ? ' · attached' : '') }));
-      openBtn.title = s.title ? s.title + ' (' + fallback + ')' : fallback;
+        el('b', { textContent: sessionTitle(s) }),
+        el('small', { textContent: label(s.agent) + ' · ' + age(s.created) }));
       openBtn.addEventListener('click', () => open(s.name));
-      const renameBtn = el('button', { type: 'button', className: 'rename', textContent: '✎' });
-      renameBtn.title = 'Rename this session';
-      renameBtn.setAttribute('aria-label', 'Rename session ' + (s.title || shortId(s.name)));
+      const renameBtn = el('button', { type: 'button', className: 'rename', textContent: '✎',
+        title: 'Rename conversation' });
+      renameBtn.setAttribute('aria-label', 'Rename ' + sessionTitle(s));
       renameBtn.addEventListener('click', () => rename(s));
-      const kill = el('button', { type: 'button', className: 'kill', textContent: '✕' });
-      kill.title = 'End this session';
-      kill.setAttribute('aria-label', 'End session ' + shortId(s.name));
-      kill.addEventListener('click', async () => {
-        if (!window.confirm('End this ' + label(s.agent) + ' session? Its conversation is lost; pushed second-brain work is safe.')) return;
-        kill.disabled = true;
-        try { await api('/sessions/' + encodeURIComponent(s.name), { method: 'DELETE' }); } catch { /* refresh anyway */ }
-        if (current === s.name) { current = null; store.del(SESSION_KEY); }
-        await refreshSessions();
-        if (!current) idle();
-        refreshRepo();
+      const kill = el('button', { type: 'button', className: 'kill', textContent: '✕', title: 'End conversation' });
+      kill.setAttribute('aria-label', 'End ' + sessionTitle(s));
+      kill.addEventListener('click', () => endSession(s));
+      return el('li', { className: (s.name === current ? 'active ' : '') + (child ? 'exploration' : '') },
+        openBtn, renameBtn, kill);
+    }
+    sessions.filter((s) => !parentOf(s)).forEach((s) => {
+      rows.push(row(s));
+      const children = sessions.filter((c) => c.parent === s.name);
+      if (!children.length) return;
+      const toggle = el('button', { type: 'button', className: 'explorations-toggle',
+        textContent: (expanded.has(s.name) ? '▾ ' : '▸ ') + children.length + ' explorations' });
+      toggle.setAttribute('aria-expanded', String(expanded.has(s.name)));
+      toggle.addEventListener('click', () => {
+        if (expanded.has(s.name)) expanded.delete(s.name); else expanded.add(s.name);
+        renderList();
       });
-      return el('li', { className: s.name === current ? 'active' : '' }, openBtn, renameBtn, kill);
-    }));
+      rows.push(el('li', { className: 'explorations-group' }, toggle));
+      if (expanded.has(s.name)) children.forEach((child) => rows.push(row(child, true)));
+    });
+    list.replaceChildren(...rows);
+  }
+
+  // A real textarea supports pasted excerpts and phone dictation. Cancel never
+  // touches either conversation; async errors keep the user's input in place.
+  function textDialog(title, hint, action, submit) {
+    const dialog = el('dialog', { className: 'exploration-dialog' });
+    const heading = el('h2', { textContent: title, id: 'exploration-dialog-title' });
+    dialog.setAttribute('aria-labelledby', heading.id);
+    const input = el('textarea', { rows: 5, placeholder: 'Type or paste here…' });
+    input.setAttribute('aria-label', title);
+    const error = el('p', { className: 'error' });
+    error.setAttribute('role', 'alert');
+    const cancel = el('button', { type: 'button', textContent: 'Cancel' });
+    cancel.addEventListener('click', () => dialog.close());
+    const button = el('button', { type: 'button', textContent: action });
+    button.addEventListener('click', async () => {
+      if (!input.value.trim()) { input.focus(); return; }
+      button.disabled = true;
+      try { await submit(input.value.trim()); dialog.close(); }
+      catch (err) { error.textContent = err.message; }
+      finally { button.disabled = false; }
+    });
+    dialog.append(heading, el('p', { textContent: hint }), input, error,
+      el('div', { className: 'dialog-actions' }, cancel, button));
+    dialog.addEventListener('close', () => dialog.remove());
+    document.body.append(dialog);
+    dialog.showModal();
+    input.focus();
+  }
+
+  function explore(s) {
+    textDialog('Explore separately',
+      'Start from this conversation’s current context. What would you like to explore? Wait for the current response to finish for a complete snapshot.',
+      'Start exploration', async (topic) => {
+        const child = await api('/sessions/' + encodeURIComponent(s.name) + '/fork', {
+          method: 'POST', body: JSON.stringify({ topic }),
+        });
+        expanded.add(s.name);
+        await refreshSessions();
+        // The launcher's metadata may arrive just after tmux creates the session.
+        const session = sessions.find((item) => item.name === child.name);
+        if (session) { session.parent = s.name; session.title = topic.slice(0, 80); open(child.name); }
+        else throw new Error('The exploration could not start. Try again.');
+      });
+  }
+
+  function takeaway(s) {
+    const parent = parentOf(s);
+    if (!parent) return;
+    textDialog('Bring back takeaway', 'Write or paste the takeaway. It will be added to the main conversation’s draft for you to review and send.',
+      'Add to main draft', async (text) => {
+        open(parent.name);
+        const input = views.get(parent.name).composer.textarea;
+        input.value += (input.value.trim() ? '\n\n' : '') + 'Takeaway from “' + sessionTitle(s) + '”:\n' + text;
+        input.dispatchEvent(new Event('input'));
+        input.focus();
+      });
   }
 
   // window.prompt is the native text dialog on both desktop and phones.
@@ -179,7 +268,11 @@
       store.del(SESSION_KEY);
       idle();
     }
+    for (const [name, view] of views) {
+      if (!sessions.some((s) => s.name === name)) { view.cleanup(); view.node.remove(); views.delete(name); }
+    }
     renderList();
+    if (current && views.has(current)) layoutViews();
   }
 
   // ---- main pane views --------------------------------------------------
@@ -191,25 +284,81 @@
     show(hints);
   }
 
-  function open(name) {
-    current = name;
-    store.set(SESSION_KEY, name);
-    renderList();
-    document.body.classList.add('in-session');
-    const frame = el('iframe', { className: 'frame', title: 'Agent terminal', src: base + '/terminal/?arg=' + encodeURIComponent(name) });
-    // Key bar + touch controls (shared flasks/shared/agent_terminal.js).
+  function renderToolbar(view, s) {
+    const parent = parentOf(s);
+    view.composer.form.inert = s.fork_state === 'starting' || s.fork_state === 'failed';
+    const buttons = [];
+    function action(text, handler) {
+      const button = el('button', { type: 'button', textContent: text });
+      button.addEventListener('click', handler);
+      buttons.push(button);
+    }
+    if (parent) {
+      action('← Main conversation', () => open(parent.name));
+      action('Bring back takeaway', () => takeaway(s));
+    }
+    if (s.parent) {
+      action('Keep as conversation', async () => {
+        try {
+          await api('/sessions/' + encodeURIComponent(s.name) + '/keep', { method: 'POST' });
+          await refreshSessions();
+          open(s.name);
+        } catch (err) { window.alert(err.message); }
+      });
+      action('Done', () => endSession(s));
+    } else {
+      action('Explore separately', () => explore(s));
+    }
+    const status = s.fork_state === 'starting' ? ' · Starting exploration…'
+      : s.fork_state === 'failed' ? ' · Could not open exploration; end it and try again.' : '';
+    view.toolbar.replaceChildren(el('strong', { textContent: sessionTitle(s) + status }), ...buttons);
+  }
+
+  function layoutViews() {
+    const selected = sessions.find((s) => s.name === current);
+    if (!selected) return;
+    const parent = parentOf(selected);
+    main.classList.toggle('split', !!parent);
+    views.forEach((view, name) => {
+      view.node.hidden = name !== current && name !== parent?.name;
+      view.node.classList.toggle('parent-context', name === parent?.name);
+      const session = sessions.find((s) => s.name === name);
+      if (session && !view.node.hidden) renderToolbar(view, session);
+    });
+  }
+
+  function ensureView(s) {
+    if (views.has(s.name)) return;
+    if (!views.size) show();
+    const name = s.name;
+    const toolbar = el('div', { className: 'conversation-toolbar' });
+    const frame = el('iframe', { className: 'frame', title: sessionTitle(s), src: base + '/terminal/?arg=' + encodeURIComponent(name) });
     const terminal = AgentTerminal.mount(frame, { className: 'keys' });
-    // Composer (shared flasks/shared/agent_composer.js): typed text is posted
-    // to the backend, which pastes it into the tmux pane via agent-send.
     const composerHost = el('div', { className: 'agent-composer-host' });
-    AgentComposer.mount(composerHost, {
+    const composer = AgentComposer.mount(composerHost, {
       draftKey: 'assistant-agent-draft:' + name,
       send: (text) => api('/sessions/' + encodeURIComponent(name) + '/send', {
         method: 'POST', body: JSON.stringify({ text }),
       }),
     });
-    show(frame, composerHost, terminal.nav);
-    teardown = terminal.cleanup;
+    const node = el('section', { className: 'conversation-view' }, toolbar, frame, composerHost, terminal.nav);
+    main.append(node);
+    views.set(name, { node, toolbar, composer, cleanup: terminal.cleanup });
+  }
+
+  function open(name) {
+    const selected = sessions.find((s) => s.name === name);
+    if (!selected) return;
+    current = name;
+    store.set(SESSION_KEY, name);
+    document.body.classList.add('in-session');
+    const parent = parentOf(selected);
+    if (parent) { expanded.add(parent.name); ensureView(parent); }
+    ensureView(selected);
+    // Keep terminal elements mounted when navigating: their scrollback and the
+    // native composer draft survive the trip into an exploration and back.
+    layoutViews();
+    renderList();
   }
 
   function httpsView() {
@@ -251,7 +400,7 @@
     await refreshSessions();
     refreshRepo();
     stop();
-    timers = [setInterval(refreshSessions, 10000), setInterval(refreshRepo, 15000)];
+    timers = [setInterval(refreshSessions, 3000), setInterval(refreshRepo, 15000)];
     const stored = store.get(SESSION_KEY);
     if (stored && sessions.some((s) => s.name === stored)) open(stored);
     else { store.del(SESSION_KEY); idle(); }

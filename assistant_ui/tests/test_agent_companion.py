@@ -80,7 +80,7 @@ class RepoSessionsTest(unittest.TestCase):
 
     def test_list_filters_and_parses(self):
         out = (
-            "assistant-agent--claude--0123abcd\t111\t1\tWeekly\ttriage\n"
+            "assistant-agent--claude--0123abcd\t111\t1\tWeekly triage\t\t\n"
             "assistant-agent--codex--89abcdef\t222\t0\n"
             "assistant-agent--gemini--0123abcd\t333\t0\n"
             "budget-agent--claude--0123abcd\t444\t0\n"
@@ -91,8 +91,63 @@ class RepoSessionsTest(unittest.TestCase):
         self.assertEqual([r["name"] for r in rows],
                          ["assistant-agent--codex--89abcdef", "assistant-agent--claude--0123abcd"])
         self.assertEqual(rows[1], {"name": "assistant-agent--claude--0123abcd", "agent": "claude",
-                                   "created": 111, "attached": 1, "title": "Weekly\ttriage"})
+                                   "created": 111, "attached": 1, "title": "Weekly triage", "parent": "", "fork_state": ""})
         self.assertEqual(rows[0]["title"], "")
+
+    def test_fork_uses_matching_native_id_and_keeps_prompt_one_argument(self):
+        mgr = self._mgr()
+        name = "assistant-agent--codex--0123abcd"
+        agent_id = "12345678-1234-1234-1234-123456789abc"
+        source = {"name": name, "agent": "codex", "parent": ""}
+        record = {"name": name, "agent": "codex", "agent_id": agent_id}
+        subprocess.run = self._fake_run()
+        with mock.patch.object(mgr, "list", return_value=[source]), \
+                mock.patch("builtins.open", mock.mock_open(read_data=json.dumps(record))):
+            child = mgr.fork(name, 'Cost\n$(touch /tmp/no) "quoted"')
+        cmd = self.calls[-1]
+        self.assertNotEqual(child, name)
+        self.assertIn("AGENT_FORK_ID=" + agent_id, cmd)
+        self.assertIn("AGENT_FORK_PARENT=" + name, cmd)
+        self.assertTrue(any(arg.endswith('Cost\n$(touch /tmp/no) "quoted"') for arg in cmd))
+        self.assertEqual(cmd[-3:], ["assistant-agent-session", self.repo, "codex"])
+
+    def test_fork_rejects_missing_nested_or_untracked_source(self):
+        mgr = self._mgr()
+        name = "assistant-agent--claude--0123abcd"
+        subprocess.run = self._fake_run()
+        with mock.patch.object(mgr, "list", return_value=[]):
+            with self.assertRaises(FileNotFoundError):
+                mgr.fork(name, "topic")
+        source = {"name": name, "agent": "claude", "parent": "parent"}
+        with mock.patch.object(mgr, "list", return_value=[source]):
+            with self.assertRaises(ValueError):
+                mgr.fork(name, "topic")
+            source["parent"] = ""
+            for record in ({}, {"name": name, "agent": "codex", "agent_id": "wrong"}):
+                with mock.patch("builtins.open", mock.mock_open(read_data=json.dumps(record))):
+                    with self.assertRaises(RuntimeError):
+                        mgr.fork(name, "topic")
+        self.assertEqual(self.calls, [])
+
+    def test_fork_validates_topic_before_launch(self):
+        subprocess.run = self._fake_run()
+        for topic in (None, [], "", "  ", "é" * 4097):
+            with self.assertRaises(ValueError):
+                self._mgr().fork("assistant-agent--claude--0123abcd", topic)
+        self.assertEqual(self.calls, [])
+
+    def test_list_exposes_parent_and_launch_status(self):
+        subprocess.run = self._fake_run(_Result(stdout=
+            "assistant-agent--claude--0123abcd\t1\t0\tCosts\tassistant-agent--claude--deadbeef\tstarting\n"))
+        row = self._mgr().list()[0]
+        self.assertEqual(row["parent"], "assistant-agent--claude--deadbeef")
+        self.assertEqual(row["fork_state"], "starting")
+
+    def test_keep_removes_only_parent_link(self):
+        subprocess.run = self._fake_run()
+        name = "assistant-agent--claude--0123abcd"
+        self._mgr().keep(name)
+        self.assertEqual(self.calls[-1][-5:], ["set-option", "-u", "-t", name, "@parent"])
 
     def test_list_returns_empty_on_nonzero_returncode(self):
         subprocess.run = self._fake_run(_Result(returncode=1))
@@ -410,6 +465,39 @@ class AgentSendRouteTest(unittest.TestCase):
         r = client.post(f"/assistant/agent/sessions/{SEND_NAME}/send",
                          json={"text": "hi"}, headers={"X-CSRF-Token": csrf})
         self.assertEqual(r.status_code, 500)
+
+
+class ExplorationRouteTest(unittest.TestCase):
+    def test_fork_auth_csrf_and_success(self):
+        client, sessions = _client()
+        url = f"/assistant/agent/sessions/{SEND_NAME}/fork"
+        with mock.patch.object(sessions, "fork", create=True, return_value="child") as fork:
+            self.assertEqual(client.post(url, json={"topic": "Costs"}).status_code, 401)
+            csrf = client.post("/assistant/agent/login", json={"password": "pw"}).get_json()["csrf"]
+            self.assertEqual(client.post(url, json={"topic": "Costs"}).status_code, 403)
+            fork.assert_not_called()
+            response = client.post(url, json={"topic": "Costs"}, headers={"X-CSRF-Token": csrf})
+            self.assertEqual(response.get_json(), {"name": "child"})
+            fork.assert_called_once_with(SEND_NAME, "Costs")
+
+    def test_fork_errors_never_report_success(self):
+        client, sessions, csrf = _send_client()
+        url = f"/assistant/agent/sessions/{SEND_NAME}/fork"
+        for error, status in [(ValueError("invalid"), 400), (FileNotFoundError("gone"), 404),
+                              (RuntimeError("not ready"), 409), (OSError("failed"), 500)]:
+            with mock.patch.object(sessions, "fork", create=True, side_effect=error):
+                response = client.post(url, json={"topic": "Costs"}, headers={"X-CSRF-Token": csrf})
+                self.assertEqual(response.status_code, status)
+                self.assertIn("error", response.get_json())
+
+    def test_keep_requires_csrf(self):
+        client, sessions, csrf = _send_client()
+        url = f"/assistant/agent/sessions/{SEND_NAME}/keep"
+        with mock.patch.object(sessions, "keep", create=True) as keep:
+            self.assertEqual(client.post(url).status_code, 403)
+            keep.assert_not_called()
+            self.assertEqual(client.post(url, headers={"X-CSRF-Token": csrf}).status_code, 204)
+            keep.assert_called_once_with(SEND_NAME)
 
 
 class AgentComposerStaticTest(unittest.TestCase):
