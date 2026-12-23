@@ -62,7 +62,33 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .list .rename:hover { color: var(--text); border-color: var(--accent); }
 .list .kill:hover { color: var(--bad); border-color: var(--bad); }
 .list .empty { border: 0; color: var(--muted); padding: 4px 0; background: none; box-shadow: none; }
-.main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.conversation-view { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.conversation-view[hidden] { display: none; }
+/* Native resize writes an inline width; it only applies in the split view. */
+.conversation-view:not(.parent-context) { width: auto !important; }
+.conversation-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; border-bottom: 1px solid var(--line); }
+.conversation-toolbar strong { flex: 1 1 100%; order: -1; overflow-wrap: anywhere; font-size: 14px; }
+.conversation-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.conversation-menu-toggle, .phone-label { display: none; }
+.conversation-toolbar button, .dialog-actions button, .explorations-toggle {
+    border: 1px solid var(--line); border-radius: 6px; background: var(--panel); padding: 8px; color: var(--text);
+}
+.main.split { flex-direction: row; }
+.split .parent-context { flex: none; width: 40%; resize: horizontal; overflow: auto; max-width: 65%; min-width: 240px; border-right: 2px solid var(--line); order: -1; }
+.parent-context .agent-composer-host, .parent-context .keys, .parent-context .conversation-toolbar button { display: none; }
+.list li.exploration { margin-left: 18px; }
+.list li.explorations-group { border: 0; background: none; padding: 0 0 0 18px; }
+.explorations-toggle { border: 0; color: var(--muted); font-size: 13px; }
+.exploration-dialog { width: min(520px, calc(100vw - 24px)); border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; }
+.exploration-dialog::backdrop { background: #0009; }
+.exploration-dialog h2 { font-size: 18px; margin-top: 0; }
+.exploration-dialog p { color: var(--muted); }
+.exploration-dialog .error { color: var(--bad); }
+.exploration-dialog textarea { width: 100%; padding: 10px; font: 16px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; resize: vertical; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.dialog-actions button:last-child { background: var(--accent); color: #fff; }
+@media (max-width: 1100px) { .split .parent-context { display: none; } }
 .msg, .center { margin: auto; padding: 16px; text-align: center; color: var(--muted); }
 .center { display: flex; flex-direction: column; gap: 12px; max-width: 360px; }
 .main .login { margin: auto; display: flex; flex-direction: column; gap: 10px; padding: 16px; width: min(340px, 100%); }
@@ -91,6 +117,15 @@ button { font: inherit; color: inherit; cursor: pointer; }
    has its own Home link. */
 body.in-session .anix-page-controls { display: none !important; }  /* theirs is !important too */
 @media (max-width: 700px) {
+    .conversation-toolbar { position: relative; flex-wrap: nowrap; gap: 6px; padding: 4px 8px; min-height: 44px; }
+    .conversation-toolbar strong { flex: 1; order: 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+    .conversation-toolbar button { flex: none; min-height: 36px; white-space: nowrap; }
+    .conversation-toolbar .wide-label { display: none; }
+    .conversation-toolbar .phone-label, .conversation-menu-toggle { display: inline; }
+    .conversation-menu-toggle { min-width: 40px; font-size: 20px; line-height: 1; }
+    .conversation-actions { display: none; position: absolute; z-index: 5; right: 8px; top: 100%; width: min(260px, calc(100vw - 24px)); padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px #0006; }
+    .conversation-actions.open { display: flex; flex-direction: column; }
+    .conversation-actions button { min-height: 44px; text-align: left; }
     .app { flex-direction: column; }
     .side {
         width: auto; flex-direction: row; align-items: center; padding: 8px 16px;
