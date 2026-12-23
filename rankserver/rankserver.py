@@ -360,13 +360,23 @@ class RankServer:
         self.rev_rank_list = self.rank_list[::-1]
         return (True, "")
     
-    def resetState(self):
-        reset_state = QuickSortState()
-        reset_state.n = self.state.n
-        reset_state.arr = self.state.arr
-        reset_state.stack = [0 for _ in range(self.state.n)]
-        self.state = reset_state
-        self.submitChoice(0)
+    def resetRanking(self):
+        """Discard all sort progress and pending placements.
+
+        The next load() finds no map/log and fresh-inits over every rankable
+        file present, so sorted and queued items alike start unsorted.
+        """
+        for name in (MAPNAME, LOGNAME):
+            try:
+                os.remove(os.path.join(RES_DIR, name))
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                return (False, "reset failed removing {}: {}".format(name, e))
+        self.insertions = {"queue": [], "active": None}
+        self.config["insertions"] = self.insertions
+        save_config(self.config)
+        return (True, "")
     
     def sortingComplete(self):
         return self.state.sorted == 1
@@ -512,7 +522,11 @@ def index():
     global urlroot
     post_err = ""
     if flask.request.method == "POST":
-        if "readjudicate" in flask.request.form:
+        if "reset_rankings" in flask.request.form:
+            rres, rmsg = rankserver.resetRanking()
+            if not rres:
+                post_err = rmsg
+        elif "readjudicate" in flask.request.form:
             rres, rmsg = rankserver.startReadjudication(
                 flask.request.form["readjudicate"])
             if not rres:
@@ -523,9 +537,9 @@ def index():
             if not ires:
                 post_err = imsg
         elif rankserver.sortingComplete():
-            if not rankserver.insertionPending():
-                rankserver.resetState()
-                rankserver.save()
+            # Nothing to answer (e.g. a resubmitted choice after the final
+            # comparison); just re-render.
+            pass
         else:
             if "choose_l" in flask.request.form:
                 rankserver.submitChoice(int(ComparatorResult.LEFT_GREATER))
