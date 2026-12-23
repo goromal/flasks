@@ -22,6 +22,7 @@ modules (`module.nix`) live in anixpkgs under `pkgs/python-packages/flasks/`.
 | `rcrsync_ui` | Web UI for running rcrsync and seeing when each cloud directory was last pushed and pulled |
 | `rankserver` | Webserver for ranking files via binary manual comparisons |
 | `stampserver` | Interface for stamping metadata on PNGs and MP4s |
+| `tactical` | Daily tactical page daemon (gRPC + dashboard) and CLI |
 | `sunset` | Web UI to show and force-kill the running Dolphin emulator |
 | `tasks_ui` | Flask UI for task-tools |
 | `tester` | Self-testing and exam tool |
