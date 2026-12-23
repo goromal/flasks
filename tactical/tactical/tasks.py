@@ -1,7 +1,8 @@
 """Today's P0 Google Tasks for the dashboard.
 
-The display order is the user's own plan for the day and lives only in the
-tactical state; completing a task is the one thing written back to Google.
+Only open tasks are shown. The display order is the user's own plan for the
+day and lives only in the tactical state; completing a task is the one thing
+written back to Google.
 """
 
 from datetime import date, datetime
@@ -17,17 +18,16 @@ def _default_manager():
 
 
 def p0_tasks_for(tasks, day):
-    """Keep the P0 tasks due on `day` (a date), as JSON-ready dicts."""
+    """Keep the open P0 tasks due on `day` (a date), as JSON-ready dicts."""
     iso = day.isoformat()
     return [
         {
             "id": t.id,
             "title": t.name[len(P0_PREFIX) :].strip(),
             "notes": t.raw_notes or "",
-            "completed": t.completed,
         }
         for t in tasks
-        if t.name.startswith(P0_PREFIX) and t.due_date == iso
+        if t.name.startswith(P0_PREFIX) and t.due_date == iso and not t.completed
     ]
 
 
@@ -46,18 +46,9 @@ class TodayTasks:
         midnight = datetime.combine(day, datetime.min.time())
         manager = self._manager_factory()
         return p0_tasks_for(
-            manager.getTasks(date=midnight, start_date=midnight, show_completed=True),
+            manager.getTasks(date=midnight, start_date=midnight),
             day,
         )
 
-    def set_completed(self, task_id, completed):
-        manager = self._manager_factory()
-        if completed:
-            manager.completeTask(task_id)
-        else:
-            # task_tools has no "uncomplete"; clearing `completed` reopens it.
-            manager.service.tasks().patch(
-                tasklist=manager.task_list_id,
-                task=task_id,
-                body={"status": "needsAction", "completed": None},
-            ).execute()
+    def complete(self, task_id):
+        self._manager_factory().completeTask(task_id)

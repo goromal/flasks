@@ -404,8 +404,9 @@ blockquote {
     }
 }
 
+/* Colors follow the shared anix theme (injected by nginx) when present. */
 .tasks-count {
-    color: #62717d;
+    color: var(--anix-muted, #62717d);
     font-size: 0.55em;
     font-weight: 600;
     margin-left: 0.4rem;
@@ -423,27 +424,34 @@ blockquote {
 
 .tasks-item {
     align-items: flex-start;
-    background: #fff;
-    border: 1px solid #e3e9ed;
+    background: var(--anix-surface, #fff);
+    border: 1px solid var(--anix-border, #e3e9ed);
     border-radius: 12px;
+    color: var(--anix-text, #17212b);
     display: flex;
     gap: 0.35rem;
     margin-bottom: 0.5rem;
+    overflow: hidden;
     padding: 0.55rem 0.75rem 0.55rem 0.3rem;
 }
 
 .tasks-item.dragging {
     border-color: #8b5cf6;
-    box-shadow: 0 10px 24px rgba(31, 48, 61, 0.16);
+    box-shadow: 0 10px 24px var(--anix-shadow, rgba(31, 48, 61, 0.16));
+    overflow: visible;
     position: relative;
     z-index: 2;
+}
+
+.tasks-item.completing {
+    opacity: 0.55;
 }
 
 .tasks-handle {
     background: none;
     border: 0;
     border-radius: 8px;
-    color: #9aa8b2;
+    color: var(--anix-muted, #9aa8b2);
     cursor: grab;
     font-size: 1rem;
     letter-spacing: -0.2em;
@@ -460,13 +468,6 @@ blockquote {
     outline: 2px solid #8b5cf6;
 }
 
-.tasks-item .form-check-input {
-    flex: none;
-    height: 1.25rem;
-    margin: 0.15rem 0.35rem 0 0;
-    width: 1.25rem;
-}
-
 .tasks-text {
     display: flex;
     flex: 1;
@@ -476,14 +477,13 @@ blockquote {
 }
 
 .tasks-title {
-    cursor: pointer;
     font-weight: 600;
 }
 
 .tasks-notes {
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
-    color: #62717d;
+    color: var(--anix-muted, #62717d);
     cursor: pointer;
     display: -webkit-box;
     font-size: 0.85rem;
@@ -496,9 +496,12 @@ blockquote {
     display: block;
 }
 
-.tasks-item.done .tasks-title {
-    color: #8a97a1;
-    text-decoration: line-through;
+.tasks-item .tasks-check {
+    cursor: pointer;
+    flex: none;
+    height: 1.4rem;
+    margin: 0.05rem 0 0 0.75rem;
+    width: 1.4rem;
 }
 
 .tasks-card .survey-empty {
@@ -506,8 +509,8 @@ blockquote {
 }
 
 .tasks-error {
-    border-color: #e2525c;
-    color: #b3262f;
+    border-color: #e2525c !important;
+    color: var(--anix-danger, #b3262f) !important;
 }
 
 .reading-grid {

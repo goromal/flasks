@@ -664,18 +664,14 @@ def create_flask_app(
         ).result()
         return jsonify(success=True)
 
-    @bp.route("/api/tasks/<task_id>/completed", methods=["POST"])
-    def api_task_completed(task_id):
-        body = request.get_json(silent=True) or {}
-        completed = body.get("completed")
-        if not isinstance(completed, bool):
-            return jsonify(error="expected {completed: bool}"), 400
+    @bp.route("/api/tasks/<task_id>/complete", methods=["POST"])
+    def api_task_complete(task_id):
         try:
-            today_tasks.set_completed(task_id, completed)
+            today_tasks.complete(task_id)
         except Exception as e:
-            logging.exception(f"Unable to update task {task_id}")
-            return jsonify(error=f"Unable to update task: {e}"), 502
-        return jsonify(success=True, completed=completed)
+            logging.exception(f"Unable to complete task {task_id}")
+            return jsonify(error=f"Unable to complete task: {e}"), 502
+        return jsonify(success=True)
 
     @bp.route("/api/usage/ingest", methods=["POST"])
     def api_usage_ingest():

@@ -160,8 +160,8 @@
             <div>
                 <p class="survey-eyebrow">Today</p>
                 <h3>P0 Tasks <span class="tasks-count" id="tasks-count"></span></h3>
-                <p class="survey-subtitle">Drag the handles into the order you plan to work. Checking a task off
-                    completes it in Google Tasks; the order stays on this page.</p>
+                <p class="survey-subtitle">Drag the handles into the order you plan to work; the order stays on
+                    this page. Checking a task off completes it in Google Tasks.</p>
             </div>
         </div>
         <ol class="tasks-list" id="tasks-list" aria-live="polite"></ol>
@@ -204,9 +204,23 @@
                 return [...list.children].map(li => li.dataset.id);
             }
             function updateCount() {
-                const items = [...list.children];
-                const done = items.filter(li => li.classList.contains("done")).length;
-                count.textContent = items.length ? `${done}/${items.length}` : "";
+                count.textContent = list.children.length ? String(list.children.length) : "";
+            }
+            // Collapse a completed row out of the list, then drop it.
+            function removeRow(li) {
+                const done = () => {
+                    li.remove();
+                    updateCount();
+                    if (!list.children.length) setStatus("All of today's P0 tasks are done.");
+                };
+                if (!li.animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return done();
+                const cs = getComputedStyle(li);
+                li.animate([
+                    { opacity: 0.55, height: li.offsetHeight + "px", marginBottom: cs.marginBottom,
+                      paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom, transform: "translateX(0)" },
+                    { opacity: 0, height: "0px", marginBottom: "0px",
+                      paddingTop: "0px", paddingBottom: "0px", transform: "translateX(24px)" },
+                ], { duration: 320, easing: "ease-in" }).finished.then(done, done);
             }
             function post(url, body) {
                 return fetch(url, {
@@ -225,7 +239,7 @@
 
             function render(task) {
                 const li = document.createElement("li");
-                li.className = "tasks-item" + (task.completed ? " done" : "");
+                li.className = "tasks-item";
                 li.dataset.id = task.id;
 
                 const handle = document.createElement("button");
@@ -234,17 +248,10 @@
                 handle.setAttribute("aria-label", "Reorder " + task.title + " (arrow keys move it)");
                 handle.textContent = "⋮⋮";
 
-                const box = document.createElement("input");
-                box.type = "checkbox";
-                box.className = "form-check-input";
-                box.id = "task-" + task.id;
-                box.checked = task.completed;
                 const text = document.createElement("div");
                 text.className = "tasks-text";
-                // Only the checkbox and title toggle completion; notes just expand.
-                const title = document.createElement("label");
+                const title = document.createElement("span");
                 title.className = "tasks-title";
-                title.htmlFor = box.id;
                 title.textContent = task.title;
                 text.appendChild(title);
                 if (task.notes) {
@@ -255,22 +262,25 @@
                     notes.addEventListener("click", () => notes.classList.toggle("expanded"));
                     text.appendChild(notes);
                 }
-                li.append(handle, box, text);
+
+                // Far right, away from the drag handle; only the box itself completes a task.
+                const box = document.createElement("input");
+                box.type = "checkbox";
+                box.className = "form-check-input tasks-check";
+                box.setAttribute("aria-label", "Complete " + task.title);
+                li.append(handle, text, box);
 
                 box.addEventListener("change", () => {
-                    const completed = box.checked;
                     box.disabled = true;
-                    li.classList.toggle("done", completed);
-                    updateCount();
-                    post(`api/tasks/${encodeURIComponent(task.id)}/completed`, { completed })
-                        .then(() => setStatus(""))
+                    li.classList.add("completing");
+                    post(`api/tasks/${encodeURIComponent(task.id)}/complete`, {})
+                        .then(() => { setStatus(""); removeRow(li); })
                         .catch(err => {
-                            box.checked = !completed;
-                            li.classList.toggle("done", !completed);
-                            updateCount();
+                            box.checked = false;
+                            box.disabled = false;
+                            li.classList.remove("completing");
                             setStatus("Couldn't update Google Tasks: " + err.message, true);
-                        })
-                        .finally(() => { box.disabled = false; });
+                        });
                 });
                 wireDrag(li, handle);
                 return li;
@@ -333,7 +343,7 @@
                     day = data.day;
                     data.tasks.forEach(t => list.appendChild(render(t)));
                     updateCount();
-                    setStatus(data.tasks.length ? "" : "No P0 tasks due today.");
+                    setStatus(data.tasks.length ? "" : "No open P0 tasks due today.");
                 })
                 .catch(err => setStatus("Couldn't load today's tasks: " + err.message, true));
         })();

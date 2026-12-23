@@ -28,8 +28,6 @@ class FakeManager:
     def __init__(self, tasks):
         self.tasks = tasks
         self.completed = []
-        self.reopened = []
-        self.service = SimpleNamespace(tasks=lambda: self)
 
     def getTasks(self, date=None, start_date=None, show_completed=False):
         return self.tasks
@@ -37,14 +35,9 @@ class FakeManager:
     def completeTask(self, task_id):
         self.completed.append(task_id)
 
-    # Stands in for service.tasks().patch(...).execute() when reopening.
-    def patch(self, tasklist, task, body):
-        self.reopened.append((task, body))
-        return SimpleNamespace(execute=lambda: None)
-
 
 class TaskHelpersTest(unittest.TestCase):
-    def test_keeps_only_todays_p0(self):
+    def test_keeps_only_todays_open_p0(self):
         tasks = [
             gtask("a", "P0: Write", notes="draft"),
             gtask("b", "P1: Read"),
@@ -54,10 +47,7 @@ class TaskHelpersTest(unittest.TestCase):
         ]
         self.assertEqual(
             p0_tasks_for(tasks, TODAY),
-            [
-                {"id": "a", "title": "Write", "notes": "draft", "completed": False},
-                {"id": "d", "title": "Done", "notes": "", "completed": True},
-            ],
+            [{"id": "a", "title": "Write", "notes": "draft"}],
         )
 
     def test_saved_order_first_then_new_tasks_in_google_order(self):
@@ -122,19 +112,12 @@ class TacticalAppTest(unittest.TestCase):
         tasks = self.client.get("/tactical/api/tasks").get_json()["tasks"]
         self.assertEqual([t["id"] for t in tasks], ["a", "b", "c"])
 
-    def test_check_and_uncheck_write_to_google(self):
-        res = self.client.post("/tactical/api/tasks/b/completed", json={"completed": True})
+    def test_check_completes_in_google(self):
+        res = self.client.post("/tactical/api/tasks/b/complete")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(self.manager.completed, ["b"])
-        self.client.post("/tactical/api/tasks/b/completed", json={"completed": False})
-        self.assertEqual(
-            self.manager.reopened, [("b", {"status": "needsAction", "completed": None})]
-        )
 
-    def test_rejects_bad_bodies(self):
-        self.assertEqual(
-            self.client.post("/tactical/api/tasks/b/completed", json={}).status_code, 400
-        )
+    def test_rejects_bad_order_body(self):
         self.assertEqual(
             self.client.post("/tactical/api/tasks/order", json={"ids": []}).status_code,
             400,
