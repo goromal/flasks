@@ -175,6 +175,62 @@ def test_recent_changes_refresh_early_when_master_moves_but_not_too_often():
     assert len(loads) == 2  # already loaded at "b"
 
 
+def _refresh_at(rc, clock, t):
+    clock.t = t
+    rc.get()
+    wait_idle(rc)
+    return rc.value[0]["version"]
+
+
+def test_recent_changes_retry_after_a_failed_refresh(caplog):
+    head, bumps, down, clock = ["a"], [], [False], Clock()
+
+    def fetch(url):
+        if down[0]:
+            raise OSError("blip")
+        return _github([_commit("A (#1)", "2026-10-25T00:00:00Z")], bumps, {})(url)
+
+    rc = RecentChanges(ttl=900, min_interval=150, fetch=fetch, head=lambda: head[0], clock=clock)
+    assert _refresh_at(rc, clock, 0) is None
+    head[0] = "b"
+    bumps.append(_commit("Bump patch ANIX_VERSION -> 1.0.1", "2026-10-25T00:00:27Z"))
+    down[0] = True
+    assert _refresh_at(rc, clock, 150) is None
+    assert _refresh_at(rc, clock, 300) is None
+    assert [r.message for r in caplog.records] == [
+        "RecentChanges refresh failed, keeping the last known value: OSError('blip')"]
+    down[0] = False
+    assert _refresh_at(rc, clock, 449) is None
+    assert _refresh_at(rc, clock, 450) == "1.0.1"
+
+
+def test_recent_changes_recheck_an_unreleased_entry_after_a_stale_response():
+    bumps, clock = [], Clock()
+
+    def fetch(url):
+        return _github([_commit("A (#1)", "2026-10-25T00:00:00Z")], bumps, {})(url)
+
+    rc = RecentChanges(ttl=900, min_interval=150, fetch=fetch, head=lambda: "b", clock=clock)
+    assert _refresh_at(rc, clock, 0) is None
+    bumps.append(_commit("Bump patch ANIX_VERSION -> 1.0.1", "2026-10-25T00:00:27Z"))
+    assert _refresh_at(rc, clock, 149) is None
+    assert _refresh_at(rc, clock, 150) == "1.0.1"
+
+
+def test_recent_changes_stop_rechecking_an_entry_left_unreleased():
+    loads, clock = [], Clock()
+
+    def fetch(url):
+        if "path=changes" in url:
+            loads.append(clock.t)
+        return _github([_commit("A (#1)", "2026-10-25T00:00:00Z")], [], {})(url)
+
+    rc = RecentChanges(ttl=900, min_interval=150, fetch=fetch, head=lambda: "b", clock=clock)
+    for t in range(0, 3000, 50):
+        _refresh_at(rc, clock, t)
+    assert loads == [0, 150, 300, 450, 600, 750, 1650, 2550]
+
+
 def test_changelog_files_are_read_at_the_loaded_sha():
     urls = []
 

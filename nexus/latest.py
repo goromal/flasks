@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 import threading
 import time
@@ -24,6 +25,7 @@ CHANGES_MIN_S = 150.0
 _BUMP = re.compile(r"(?:Bump\s+(patch|minor|major)\s+)?ANIX_VERSION\s*->\s*v?(\d+\.\d+\.\d+)", re.IGNORECASE)
 _PR_TITLE = re.compile(r"\(#(\d+)\)\s*$")
 _SEMVER = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)")
+_log = logging.getLogger(__name__)
 
 
 def _fetch_url(url, timeout=TIMEOUT_S):
@@ -89,6 +91,7 @@ class _Background:
         self.value = None
         self._fetched_at = None
         self._refreshing = False
+        self._failing = False
         self._lock = threading.Lock()
 
     def _stale(self, now):
@@ -97,8 +100,11 @@ class _Background:
     def _refresh(self):
         try:
             self.value = self._load()
-        except Exception:
-            pass  # Offline or GitHub hiccup: keep the last known value.
+            self._failing = False
+        except Exception as e:
+            if not self._failing:
+                _log.warning("%s refresh failed, keeping the last known value: %r", type(self).__name__, e)
+            self._failing = True
         finally:
             with self._lock:
                 self._fetched_at = self.clock()
@@ -164,12 +170,19 @@ class RecentChanges(_Background):
         self.head = head
         self.min_interval = min_interval
         self._loaded_head = None
+        self._head_loaded_at = None
 
     def _stale(self, now):
         if super()._stale(now):
             return True
+        if now - self._fetched_at < self.min_interval:
+            return False
         sha = self.head()
-        return bool(sha) and sha != self._loaded_head and now - self._fetched_at >= self.min_interval
+        return (bool(sha) and sha != self._loaded_head) or self._awaiting_release(now)
+
+    def _awaiting_release(self, now):
+        return (bool(self.value) and self.value[0]["version"] is None
+                and now - self._head_loaded_at < self.ttl)
 
     def _commits(self, path, per_page, since=None):
         url = f"{COMMITS_API}?sha=master&path={path}&per_page={per_page}"
@@ -179,7 +192,13 @@ class RecentChanges(_Background):
 
     def _load(self):
         sha = self.head()
+        entries = self._entries(sha)
+        if self._head_loaded_at is None or sha != self._loaded_head:
+            self._head_loaded_at = self.clock()
         self._loaded_head = sha
+        return entries
+
+    def _entries(self, sha):
         changes = self._commits("changes", self.count)
         if not changes:
             return []
