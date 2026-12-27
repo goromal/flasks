@@ -170,7 +170,7 @@ def ignore_env(env, tmp_path):
 def test_ignore_list_edits_are_saved_and_only_this_machine_is_pushed(ignore_env):
     c, path, home = ignore_env
     d = c.get("/api/ignore").get_json()
-    assert d["ignore"] == [] and d["builtin"] == ["dev"] and d["suggestions"] == ["comfyui"]
+    assert d["ignore"] == [] and d["builtin"] == ["dev"] and d["suggestions"] == ["comfyui", "configs/sub"]
 
     r = c.post("/api/ignore", json={"action": "add", "path": " ~/comfyui/ "})
     assert r.get_json() == {"ok": True, "pushing": True}
@@ -178,7 +178,7 @@ def test_ignore_list_edits_are_saved_and_only_this_machine_is_pushed(ignore_env)
     c.post("/api/ignore", json={"action": "add", "path": f"{home}/a b/c"})
     _wait(c)
     assert path.read_text() == "a b/c\ncomfyui\n"
-    assert c.get("/api/ignore").get_json()["suggestions"] == []
+    assert c.get("/api/ignore").get_json()["suggestions"] == ["configs/home-coverage", "configs/sub"]
 
     assert c.post("/api/ignore", json={"action": "add", "path": "comfyui"}).get_json()["pushing"] is False
     c.post("/api/ignore", json={"action": "remove", "path": "comfyui"})
@@ -191,6 +191,13 @@ def test_ignore_rejects_paths_the_check_cannot_match(ignore_env, path):
     c, file, _ = ignore_env
     assert c.post("/api/ignore", json={"action": "add", "path": path}).status_code == 400
     assert not file.exists()
+
+
+def test_part_of_a_synced_directory_can_be_ignored(ignore_env):
+    c, file, _ = ignore_env
+    assert c.post("/api/ignore", json={"action": "add", "path": "~/configs/sub/"}).status_code == 200
+    _wait(c)
+    assert file.read_text() == "configs/sub\n"
 
 
 def test_malformed_hand_edited_line_can_be_removed(ignore_env):
