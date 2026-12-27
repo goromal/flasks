@@ -195,6 +195,8 @@ def create_app(store, workflows, workflow_dir, username, subdomain="/cozy",
 
     app = flask.Flask(__name__, static_url_path=static_url_path, static_folder="static")
     app.secret_key = secret_key or os.urandom(24)
+    # Cookies are shared by every app on the host, so the default name would clash.
+    app.config["SESSION_COOKIE_NAME"] = "cozy_session"
     app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(minutes=20)
     app.config.setdefault("WTF_CSRF_ENABLED", True)
     # Uploads are read into memory before being written, so cap the body size.

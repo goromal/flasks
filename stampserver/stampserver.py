@@ -169,6 +169,8 @@ def current_datadir():
 
 app = flask.Flask(__name__, static_url_path=args.subdomain, static_folder=RES_DIR)
 app.secret_key = _secrets["secret_key"].encode()
+# Cookies are shared by every app on the host, so the default name would clash.
+app.config["SESSION_COOKIE_NAME"] = "stampserver_session"
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(minutes=20)
 login_manager = flask_login.LoginManager()
 

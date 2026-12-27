@@ -260,6 +260,8 @@ def sort_step(state, enum_int):
 
 app = flask.Flask(__name__, static_url_path=args.subdomain, static_folder=RES_DIR)
 app.secret_key = _secrets["secret_key"].encode()
+# Cookies are shared by every app on the host, so the default name would clash.
+app.config["SESSION_COOKIE_NAME"] = "rankserver_session"
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(minutes=20)
 app.jinja_env.globals.update(thumb_url=thumb_url, video_url=video_url,
                              compare_width=COMPARE_WIDTH,

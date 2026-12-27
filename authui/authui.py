@@ -235,6 +235,8 @@ def run():
     global args
     app = Flask(__name__)
     app.secret_key = os.urandom(24)
+    # Cookies are shared by every app on the host, so the default name would clash.
+    app.config["SESSION_COOKIE_NAME"] = "authui_session"
     app.register_blueprint(bp)
     app.run(host="0.0.0.0", port=args.port)
 

@@ -6,6 +6,7 @@ import random
 import sqlite3
 import uuid
 import flask
+import itsdangerous
 import la_quiz_learn as learn
 
 parser = argparse.ArgumentParser()
@@ -37,6 +38,8 @@ else:
 
 app = flask.Flask(__name__, static_url_path=args.subdomain + "/static", static_folder=MAPS_DIR)
 app.secret_key = b"la_quiz_secret_key_change_in_production"
+# Cookies are shared by every app on the host, so the default name would clash.
+app.config["SESSION_COOKIE_NAME"] = "la_quiz_session"
 app.permanent_session_lifetime = datetime.timedelta(days=3650)
 
 def get_db():
@@ -115,11 +118,20 @@ def get_region_by_id(region_id):
     db.close()
     return dict(region) if region else None
 
+def legacy_player_id():
+    """Player id from the old, generically named session cookie, so that
+    browsers keep their progress. Another app's cookie fails the signature."""
+    serializer = app.session_interface.get_signing_serializer(app)
+    try:
+        return serializer.loads(flask.request.cookies.get("session", "")).get("player")
+    except itsdangerous.BadSignature:
+        return None
+
 def player_id():
     """Stable anonymous id for this browser, kept in a long-lived session cookie."""
     flask.session.permanent = True
     if 'player' not in flask.session:
-        flask.session['player'] = uuid.uuid4().hex
+        flask.session['player'] = legacy_player_id() or uuid.uuid4().hex
     return flask.session['player']
 
 def load_progress(player, cities):
