@@ -38,6 +38,7 @@
     #health-dialog::backdrop { background: rgba(0,0,0,.4); }
     .health-list .check { padding: .5rem 0; border-top: 1px solid var(--bs-border-color); }
     .health-list .check:first-child { border-top: 0; }
+    .health-list .detail { white-space: pre-line; overflow-wrap: anywhere; }
     .health-list pre { white-space: pre-wrap; font-size: .8rem; background: var(--bs-tertiary-bg); border-radius: 4px; padding: .5rem; margin: .4rem 0 0; }
     .changes-list li { display: flex; gap: .6rem; align-items: baseline; padding: .3rem 0; border-top: 1px solid var(--bs-border-color); }
     .changes-list li:first-child { border-top: 0; }
@@ -217,10 +218,11 @@ function healthMark(m) {
   const count = `checks ${h.passing}/${h.total}`;
   if (h.passing === h.total)
     return ` <span class="badge bg-success-subtle text-success-emphasis border" title="All recurring bitd checks passing">${count}</span>`;
-  const failing = h.failing.length;
-  const title = failing ? `Failing: ${h.failing.join(', ')}` : 'Some checks have not completed a run yet';
-  return ` <button type="button" class="badge border-0 ${failing ? 'bg-danger' : 'bg-warning text-dark'}"
-    onclick="showHealth('${esc(m.host)}')" title="${esc(title)}">${failing ? '&#9888; ' : ''}${count}</button>`;
+  const failing = h.failing.length, warning = h.warning.length;
+  const title = [failing && `Failing: ${h.failing.join(', ')}`, warning && `Warning: ${h.warning.join(', ')}`]
+    .filter(Boolean).join('; ') || 'Some checks have not completed a run yet';
+  return ` <button type="button" class="badge border-0 ${failing ? 'bg-danger' : warning ? 'bg-warning text-dark' : 'bg-secondary'}"
+    onclick="showHealth('${esc(m.host)}')" title="${esc(title)}">${failing || warning ? '&#9888; ' : ''}${count}</button>`;
 }
 
 function renderLatest() {
@@ -253,9 +255,9 @@ function render() {
   const rows = machines.map(m => {
     if (!selectable(m)) selected.delete(m.host);
     const homeLink = `<a class="btn ${m.online ? 'btn-primary' : 'btn-outline-primary'} home-btn" href="${esc(m.home_url)}" title="${esc(m.home_url)}">Home &rarr;</a>`;
-    const unhealthy = !stale && m.health?.failing?.length;
+    const healthCls = m.health?.failing?.length ? 'btn-danger' : m.health?.warning?.length ? 'btn-warning' : 'btn-outline-success';
     const healthBtn = m.can_upgrade && m.online && !stale
-      ? `<button class="btn btn-sm ${unhealthy ? 'btn-danger' : 'btn-outline-success'}" onclick="showHealth('${esc(m.host)}')" title="bitd check results">Health</button>` : '';
+      ? `<button class="btn btn-sm ${healthCls}" onclick="showHealth('${esc(m.host)}')" title="bitd check results">Health</button>` : '';
     const isRebooting = m.host in rebooting;
     const rebootBtn = m.can_upgrade && m.online && !stale
       ? `<button class="btn btn-sm btn-outline-danger" onclick="reboot('${esc(m.host)}')"
@@ -409,9 +411,12 @@ const CHECK_STATES = {
   STATE_PASSED: ['passed', 'bg-success'],
   STATE_FAILED: ['failed', 'bg-danger'],
   STATE_TIMED_OUT: ['timed out', 'bg-danger'],
-  STATE_RUNNING: ['running', 'bg-warning text-dark'],
+  STATE_WARNING: ['warning', 'bg-warning text-dark'],
+  STATE_RUNNING: ['running', 'bg-info text-dark'],
   STATE_IDLE: ['not run', 'bg-secondary'],
 };
+// Sort order: failures, then warnings, then the rest.
+const severity = c => (c.state === 'STATE_FAILED' || c.state === 'STATE_TIMED_OUT') ? 0 : c.state === 'STATE_WARNING' ? 1 : 2;
 let healthHost = null;
 
 function ago(ms) {
@@ -425,12 +430,11 @@ function ago(ms) {
 
 function renderCheck(c) {
   const [label, cls] = CHECK_STATES[c.state] || ['unknown', 'bg-secondary'];
-  const bad = c.state === 'STATE_FAILED' || c.state === 'STATE_TIMED_OUT';
   const kind = c.kind === 'KIND_REGRESSION' ? 'regression' : 'health';
   const when = ago(c.finished_unix_ms || c.started_unix_ms);
   // Detail is often just the state name again; only show it when it adds something.
-  const detail = c.detail && c.detail !== label ? `<div class="small text-muted">${esc(c.detail)}</div>` : '';
-  const fix = bad && c.remediation ? `<pre>${esc(c.remediation)}</pre>` : '';
+  const detail = c.detail && c.detail !== label ? `<div class="small text-muted detail">${esc(c.detail)}</div>` : '';
+  const fix = severity(c) < 2 && c.remediation ? `<pre>${esc(c.remediation)}</pre>` : '';
   return `<div class="check">
     <div class="d-flex align-items-center gap-2">
       <span class="badge ${cls}" style="min-width:4.5rem">${label}</span>
@@ -451,9 +455,7 @@ async function loadHealth() {
     if (!r.ok) { body.innerHTML = `<div class="text-danger py-2">${esc(data.error || 'Failed')}</div>`; return; }
     const checks = data.checks || [];
     if (!checks.length) { body.innerHTML = '<div class="text-muted py-2">No checks configured.</div>'; return; }
-    // Failures first, then by name.
-    const rank = c => (c.state === 'STATE_FAILED' || c.state === 'STATE_TIMED_OUT') ? 0 : 1;
-    checks.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+    checks.sort((a, b) => severity(a) - severity(b) || a.name.localeCompare(b.name));
     const health = checks.filter(c => c.kind !== 'KIND_REGRESSION');
     const passing = health.filter(c => c.state === 'STATE_PASSED').length;
     refresh(false);  // The hub just refreshed this machine's summary; show it in the list.

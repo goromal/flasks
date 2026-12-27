@@ -38,6 +38,7 @@ def summarize_health(checks):
         "failing": sorted(
             c.get("name", "?") for c in health if c.get("state") in ("STATE_FAILED", "STATE_TIMED_OUT")
         ),
+        "warning": sorted(c.get("name", "?") for c in health if c.get("state") == "STATE_WARNING"),
     }
 
 
