@@ -96,7 +96,7 @@ def create_app(
             # moment it happened for when the machine is offline.
             "upgraded_s": probe.get("upgraded_s"),
             "last_upgraded": rec.get("last_upgraded"),
-            # {total, passing, failing: [names]} over recurring checks; None when
+            # {total, passing, failing: [names], warning: [names]} over recurring checks; None when
             # the spoke has no bitd, predates the health API, or did not answer.
             "health": probe.get("health"),
         }

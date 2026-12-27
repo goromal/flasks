@@ -337,11 +337,17 @@ def test_machines_summarize_recurring_checks(client, fake):
         {"name": "systemd_units", "kind": "KIND_HEALTH", "state": "STATE_FAILED"},
         {"name": "avahi", "kind": "KIND_HEALTH", "state": "STATE_TIMED_OUT"},
         {"name": "fresh", "kind": "KIND_HEALTH", "state": "STATE_IDLE"},
+        {"name": "sync_secrets", "kind": "KIND_HEALTH", "state": "STATE_WARNING"},
         # Regressions run only on request, so they do not count.
         {"name": "gpu", "kind": "KIND_REGRESSION", "state": "STATE_FAILED"},
     ]
     ms = by_host(client.get("/api/machines"))
-    assert ms["ats"]["health"] == {"total": 4, "passing": 1, "failing": ["avahi", "systemd_units"]}
+    assert ms["ats"]["health"] == {
+        "total": 5,
+        "passing": 1,
+        "failing": ["avahi", "systemd_units"],
+        "warning": ["sync_secrets"],
+    }
     assert ms["old-box"]["health"] is None  # spoke predates the health API
     assert ms["jetson"]["health"] is None  # no bitd
     assert ms["pi"]["health"] is None  # no upgrade UI

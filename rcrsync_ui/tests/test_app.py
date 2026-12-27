@@ -152,3 +152,72 @@ def test_subdirs_lists_local_children(env):
     assert c.get("/api/subdirs/configs").get_json() == {"subdirs": ["sub"]}
     assert c.get("/api/subdirs/nope").status_code == 404
     assert c.get("/").status_code == 200
+
+
+@pytest.fixture
+def ignore_env(env, tmp_path):
+    cfg, _, _, home = env
+    path = home / "configs/home-coverage/box/ignore.txt"
+    cfg["coverage"] = {"ignore_file": str(path), "ignore": ["dev"]}
+    (home / "dev").mkdir()
+    (home / "comfyui").mkdir()
+    fake = tmp_path / "rcrsync"
+    fake.write_text('#!/bin/sh\necho "$*"\n')
+    fake.chmod(0o755)
+    return _client(cfg, str(fake)), path, home
+
+
+def test_ignore_list_edits_are_saved_and_only_this_machine_is_pushed(ignore_env):
+    c, path, home = ignore_env
+    d = c.get("/api/ignore").get_json()
+    assert d["ignore"] == [] and d["builtin"] == ["dev"] and d["suggestions"] == ["comfyui"]
+
+    r = c.post("/api/ignore", json={"action": "add", "path": " ~/comfyui/ "})
+    assert r.get_json() == {"ok": True, "pushing": True}
+    assert _wait(c)["log"] == "override configs home-coverage/box\n"
+    c.post("/api/ignore", json={"action": "add", "path": f"{home}/a b/c"})
+    _wait(c)
+    assert path.read_text() == "a b/c\ncomfyui\n"
+    assert c.get("/api/ignore").get_json()["suggestions"] == []
+
+    assert c.post("/api/ignore", json={"action": "add", "path": "comfyui"}).get_json()["pushing"] is False
+    c.post("/api/ignore", json={"action": "remove", "path": "comfyui"})
+    _wait(c)
+    assert path.read_text() == "a b/c\n"
+
+
+@pytest.mark.parametrize("path", ["", "~/", "/etc", "../x", "a/../b", "./a", "a\nb", None])
+def test_ignore_rejects_paths_the_check_cannot_match(ignore_env, path):
+    c, file, _ = ignore_env
+    assert c.post("/api/ignore", json={"action": "add", "path": path}).status_code == 400
+    assert not file.exists()
+
+
+def test_malformed_hand_edited_line_can_be_removed(ignore_env):
+    c, file, _ = ignore_env
+    file.parent.mkdir(parents=True)
+    file.write_text("/bad\nok\n")
+    assert c.post("/api/ignore", json={"action": "remove", "path": "/bad"}).status_code == 200
+    _wait(c)
+    assert file.read_text() == "ok\n"
+
+
+def test_ignore_is_saved_while_another_command_runs(env, tmp_path):
+    cfg, _, _, home = env
+    path = home / "configs/home-coverage/box/ignore.txt"
+    cfg["coverage"] = {"ignore_file": str(path), "ignore": []}
+    fake = tmp_path / "rcrsync"
+    fake.write_text("#!/bin/sh\nsleep 1\n")
+    fake.chmod(0o755)
+    c = _client(cfg, str(fake))
+    c.post("/api/run", json={"op": "sync", "dir": "data"})
+    r = c.post("/api/ignore", json={"action": "add", "path": "x"}).get_json()
+    assert r["ok"] and "not pushed" in r["warning"]
+    assert path.read_text() == "x\n"
+    _wait(c)
+
+
+def test_ignore_without_the_check(env):
+    c = _client(env[0], "rcrsync")
+    assert c.get("/api/ignore").get_json() == {"enabled": False}
+    assert c.post("/api/ignore", json={"action": "add", "path": "x"}).status_code == 404

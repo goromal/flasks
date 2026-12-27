@@ -26,6 +26,7 @@ def load_config(path):
         "dirs": cfg["dirs"],
         "history_file": cfg.get("history_file", os.path.join(home, ".local/state/rcrsync/history.jsonl")),
         "bisync_cache": cfg.get("bisync_cache", os.path.join(home, ".cache/rclone/bisync")),
+        "coverage": cfg.get("coverage"),
     }
 
 
@@ -150,6 +151,33 @@ def valid_subdir(subdir):
     return not subdir.startswith("/") and all(p and p not in (".", "..") for p in parts)
 
 
+def normalize_ignore(path, home_dir):
+    """Path relative to home as the home_coverage check expects it, or None."""
+    path = path.strip()
+    for prefix in ("~/", home_dir.rstrip("/") + "/"):
+        path = path.removeprefix(prefix)
+    path = path.rstrip("/")
+    if not path or not path.isprintable() or not valid_subdir(path):
+        return None
+    return path
+
+
+def read_ignore(path):
+    try:
+        with open(path) as f:
+            return [line.strip() for line in f if line.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def write_ignore(path, entries):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.writelines(e + "\n" for e in entries)
+    os.replace(tmp, path)
+
+
 class Job:
     def __init__(self, argv, op, dir_name, subdir):
         self.id = uuid.uuid4().hex
@@ -197,6 +225,27 @@ def create_app(cfg, rcrsync="rcrsync", subdomain=""):
     dirs = {d["name"]: d for d in cfg["dirs"]}
     state = {"job": None}
     job_lock = threading.Lock()
+    ignore_lock = threading.Lock()
+    coverage = cfg["coverage"]
+
+    def start_job(argv, op, name, subdir):
+        """Start an rcrsync command, or return None while another one runs."""
+        with job_lock:
+            if state["job"] is not None and state["job"].finished is None:
+                return None
+            job = Job(argv, op, name, subdir)
+            state["job"] = job
+        threading.Thread(target=job.run, daemon=True).start()
+        return job
+
+    def push_ignore():
+        """Upload only this machine's folder, so stale files elsewhere stay put."""
+        folder = os.path.dirname(coverage["ignore_file"])
+        for d in cfg["dirs"]:
+            subdir = os.path.relpath(folder, os.path.join(cfg["home_dir"], d["dirname"]))
+            if subdir != "." and valid_subdir(subdir):
+                return start_job([rcrsync, "override", d["name"], subdir], "override", d["name"], subdir)
+        return None
 
     @bp.route("/")
     def index():
@@ -231,13 +280,53 @@ def create_app(cfg, rcrsync="rcrsync", subdomain=""):
             # rcrsync init would prompt to delete the existing local copy.
             return jsonify({"error": "init only runs on a whole directory that is missing locally"}), 400
         argv = [rcrsync] + (["-v"] if body.get("verbose") else []) + [op, name] + ([subdir] if subdir else [])
-        with job_lock:
-            if state["job"] is not None and state["job"].finished is None:
-                return jsonify({"error": "another rcrsync command is running"}), 409
-            job = Job(argv, op, name, subdir)
-            state["job"] = job
-        threading.Thread(target=job.run, daemon=True).start()
+        job = start_job(argv, op, name, subdir)
+        if job is None:
+            return jsonify({"error": "another rcrsync command is running"}), 409
         return jsonify({"started": True, "id": job.id}), 202
+
+    @bp.route("/api/ignore")
+    def ignore_get():
+        if not coverage:
+            return jsonify({"enabled": False})
+        try:
+            entries = read_ignore(coverage["ignore_file"])
+        except (OSError, ValueError) as e:
+            return jsonify({"error": f"could not read the ignore list: {e}"}), 500
+        known = {*entries, *coverage["ignore"], *(d["dirname"] for d in cfg["dirs"])}
+        return jsonify({"enabled": True, "file": coverage["ignore_file"], "builtin": coverage["ignore"],
+                        "ignore": entries,
+                        "suggestions": [n for n in local_subdirs(cfg["home_dir"]) if n not in known]})
+
+    @bp.route("/api/ignore", methods=["POST"])
+    def ignore_post():
+        if not coverage:
+            return jsonify({"error": "the home coverage check is not configured"}), 404
+        body = request.get_json(silent=True) or {}
+        action, raw = body.get("action"), body.get("path")
+        if action not in ("add", "remove") or not isinstance(raw, str):
+            return jsonify({"error": "expected an action (add or remove) and a path"}), 400
+        try:
+            with ignore_lock:
+                entries = read_ignore(coverage["ignore_file"])
+                if action == "add":
+                    path = normalize_ignore(raw, cfg["home_dir"])
+                    if path is None:
+                        return jsonify({"error": "enter a path inside the home directory"}), 400
+                    updated = sorted({*entries, path})
+                else:
+                    # Exact match, so a malformed hand-edited line can be removed.
+                    updated = [e for e in entries if e != raw]
+                if updated == entries:
+                    return jsonify({"ok": True, "pushing": False})
+                write_ignore(coverage["ignore_file"], updated)
+        except (OSError, ValueError) as e:
+            return jsonify({"error": f"could not save the ignore list: {e}"}), 500
+        if push_ignore() is None:
+            return jsonify({"ok": True, "pushing": False,
+                            "warning": "Saved on this machine, but not pushed: another rcrsync command is running "
+                                       "or the file is outside every cloud directory."})
+        return jsonify({"ok": True, "pushing": True})
 
     app.register_blueprint(bp)
     return app
