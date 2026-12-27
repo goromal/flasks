@@ -41,6 +41,7 @@ class FakeSpokes:
         self.reboots = []  # hosts
         self.checks = {}  # host -> bitd checks overriding the default single pass
         self.health_calls = []  # hosts
+        self.health_page = None
         app = Flask("fake-spokes")
 
         @app.before_request
@@ -94,7 +95,8 @@ class FakeSpokes:
             if host == "jetson":
                 return jsonify({"error": "bitd is not installed on this machine"}), 404
             self.health_calls.append(host)
-            return jsonify({"checks": self.checks.get(host, [{"name": "internet", "state": "STATE_PASSED"}])})
+            return jsonify({"checks": self.checks.get(host, [{"name": "internet", "state": "STATE_PASSED"}]),
+                            "page": self.health_page})
 
         self.port = _free_port()
         self.server = make_server("127.0.0.1", self.port, app, threaded=True)
@@ -268,7 +270,13 @@ def test_machines_latest_unknown(tmp_path, fake):
 def test_health_proxies_spoke_checks(client):
     resp = client.get("/api/health/ats.local")
     assert resp.status_code == 200
-    assert resp.get_json() == {"host": "ats", "checks": [{"name": "internet", "state": "STATE_PASSED"}]}
+    assert resp.get_json() == {"host": "ats", "checks": [{"name": "internet", "state": "STATE_PASSED"}], "page": None}
+
+
+@pytest.mark.parametrize("page,linked", [("/bit/", "/bit/"), ("//evil/", None), ("javascript:x", None), (3, None)])
+def test_health_links_only_to_a_page_on_the_spoke(client, fake, page, linked):
+    fake.health_page = page
+    assert client.get("/api/health/ats").get_json()["page"] == linked
 
 
 def test_health_errors(client):

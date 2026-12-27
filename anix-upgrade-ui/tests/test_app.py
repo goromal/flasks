@@ -287,6 +287,12 @@ def test_health_reports_bitctl_checks(tmp_path):
     assert resp.get_json() == {"checks": checks}
 
 
+def test_health_names_the_page_when_there_is_one(tmp_path):
+    health_client(tmp_path, "echo '[]'")
+    app = create_app(state_dir=str(tmp_path / "state"), bitctl_bin=str(tmp_path / "fake-bitctl"), health_page="/bit/")
+    assert app.test_client().get("/api/v1/health").get_json() == {"checks": [], "page": "/bit/"}
+
+
 def test_health_bitctl_failure_is_503(tmp_path):
     client = health_client(tmp_path, "echo 'error: connection refused' >&2; exit 1")
     resp = client.get("/api/v1/health")

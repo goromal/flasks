@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Health Checks · {{ host }}</title>
+  <link rel="icon" type="image/svg+xml" href="{{ subdomain }}/favicon.svg">
+  <style>
+    :root {
+      --bg: #f5f6f8; --card: #fff; --ink: #1d2330; --muted: #5f677a; --line: #e2e5eb;
+      --ok: #0b7a52; --warn: #8f5a0a; --bad: #c53030; --run: #2563eb; --code: #eef0f4;
+    }
+    :root[data-anix-theme="dark"] {
+      --bg: #11141a; --card: #1a1f28; --ink: #e6e9ef; --muted: #98a0b2; --line: #2a303c;
+      --ok: #3ccf97; --warn: #e5b04a; --bad: #ff7b7b; --run: #6aa0ff; --code: #0f131a;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-anix-theme]) {
+        --bg: #11141a; --card: #1a1f28; --ink: #e6e9ef; --muted: #98a0b2; --line: #2a303c;
+        --ok: #3ccf97; --warn: #e5b04a; --bad: #ff7b7b; --run: #6aa0ff; --code: #0f131a;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); }
+    main { max-width: 860px; margin: 0 auto; padding: 20px 16px 72px; }
+    h1 { font-size: 1.4rem; margin: 0 0 4px; }
+    h2 { font-size: 1rem; margin: 26px 0 8px; }
+    .hc-sub { color: var(--muted); font-size: .9rem; }
+    .hc-list { background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+    .hc-check { padding: 11px 14px; border-top: 1px solid var(--line); }
+    .hc-check:first-child { border-top: 0; }
+    .hc-row { display: flex; align-items: center; gap: 10px; }
+    .hc-state { flex: 0 0 5.2rem; font-size: .8rem; font-weight: 650; }
+    .hc-state.ok { color: var(--ok); } .hc-state.warn { color: var(--warn); }
+    .hc-state.bad { color: var(--bad); } .hc-state.idle { color: var(--muted); }
+    .hc-name { font-weight: 600; overflow-wrap: anywhere; }
+    .hc-when { color: var(--muted); font-size: .82rem; margin-left: auto; text-align: right; }
+    .hc-when.running { color: var(--run); }
+    .hc-body { margin: 8px 0 2px; font-size: .88rem; }
+    .hc-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+    .hc-fix { background: var(--code); border-radius: 7px; padding: 9px 11px; margin: 8px 0 0; }
+    details { margin-top: 6px; font-size: .85rem; }
+    summary { cursor: pointer; color: var(--muted); }
+    a { color: var(--run); }
+    button { font: inherit; font-size: .85rem; padding: 6px 13px; border-radius: 7px; border: 1px solid var(--line);
+      background: var(--bg); color: var(--ink); cursor: pointer; }
+    button:hover:not([aria-disabled=true]) { border-color: var(--muted); }
+    button[aria-disabled=true] { opacity: .45; cursor: not-allowed; }
+    .hc-alert { color: var(--bad); font-size: .9rem; margin: 12px 0 0; }
+    @media (max-width: 520px) {
+      .hc-row { flex-wrap: wrap; gap: 4px 10px; }
+      .hc-name { flex: 1 1 0; }
+      .hc-when { order: 1; flex-basis: 100%; margin: 0; text-align: left; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Health Checks</h1>
+  <div class="hc-sub">{{ host }} · <span id="summary">Loading…</span></div>
+  <p id="error" class="hc-alert" role="alert" hidden></p>
+  <section id="health-section" hidden><h2>Health</h2><div class="hc-list" id="health"></div></section>
+  <section id="regression-section" hidden>
+    <h2>Regression</h2>
+    <div class="hc-sub" style="margin:-4px 0 8px">Run only when started here or with bitctl. They can be slow and heavy.</div>
+    <div class="hc-list" id="regression"></div>
+  </section>
+</main>
+<script>
+  const BASE = {{ subdomain | tojson }};
+  const EXCLUSIVE = new Set({{ exclusive | tojson }});
+  const RCRSYNC = {{ rcrsync_url | tojson }};
+  const LONG_MS = 10 * 60000;
+  const STATES = {
+    STATE_FAILED: ["Failed", "bad", 0], STATE_TIMED_OUT: ["Timed out", "bad", 0], STATE_WARNING: ["Warning", "warn", 1],
+    STATE_PASSED: ["Passed", "ok", 2], STATE_IDLE: ["Not run", "idle", 2],
+  };
+  const $ = id => document.getElementById(id);
+  const stateOf = c => STATES[c.state] || ["Unknown", "idle", 2];
+  const rows = new Map();
+  let checks = [], skew = 0, timer = null, generation = 0;
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  // Duration as its two largest units, like bitctl.
+  function span(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    if (s < 60) return s + "s";
+    const units = [["d", 86400], ["h", 3600], ["m", 60], ["s", 1]];
+    const i = units.findIndex(([, n]) => s >= n);
+    const rest = Math.floor(s % units[i][1] / units[i + 1][1]);
+    return Math.floor(s / units[i][1]) + units[i][0] + (rest ? " " + rest + units[i + 1][0] : "");
+  }
+
+  function when(c) {
+    const now = Date.now() + skew;
+    if (c.running) return `${c.progress || "running"} · ${span(now - c.started_unix_ms)}`;
+    return c.finished_unix_ms ? span(now - c.finished_unix_ms) + " ago" : "";
+  }
+
+  function schedule(c) {
+    const every = c.rate_hz > 0 ? `Runs every ${span(1000 / c.rate_hz)}. ` : "";
+    return `${every}Time limit ${span(c.timeout_ms)}.`;
+  }
+
+  function buildRow(c) {
+    const [label, cls, rank] = stateOf(c);
+    const row = el("article", "hc-check");
+    const head = el("div", "hc-row");
+    const run = el("button", "", "Run");
+    // Not `disabled`, which would drop the keyboard focus.
+    run.setAttribute("aria-disabled", c.running);
+    run.dataset.run = c.name;
+    run.setAttribute("aria-label", "Run " + c.name);
+    head.append(el("span", "hc-state " + cls, label), el("span", "hc-name", c.name),
+                el("span", "hc-when" + (c.running ? " running" : "")), run);
+    row.append(head);
+    const detail = c.detail && c.detail.toLowerCase() !== label.toLowerCase() ? c.detail : "";
+    if (rank < 2) {
+      const body = el("div", "hc-body");
+      if (detail) body.append(el("p", "hc-text", detail));
+      if (c.remediation) body.append(el("p", "hc-text hc-fix", c.remediation));
+      if (RCRSYNC && (c.name === "home_coverage" || c.name.startsWith("sync_"))) {
+        const p = el("p", "", ""), a = el("a", "", "Open RCRSync UI");
+        p.style.margin = "8px 0 0";
+        a.href = RCRSYNC;
+        p.append(a);
+        body.append(p);
+      }
+      body.append(el("p", "hc-sub", schedule(c)));
+      body.lastChild.style.margin = "8px 0 0";
+      row.append(body);
+    } else {
+      const more = el("details");
+      more.append(el("summary", "", "Details"));
+      if (detail) more.append(el("p", "hc-text", detail));
+      more.append(el("p", "hc-sub", schedule(c)));
+      if (c.remediation) more.append(el("p", "hc-text hc-fix", "If it fails:\n" + c.remediation));
+      row.append(more);
+    }
+    return row;
+  }
+
+  // Rebuild a row only when its content changes, so a refresh does not drop
+  // selected text, an open Details or the keyboard focus.
+  function render() {
+    const order = [...checks].sort((a, b) => stateOf(a)[2] - stateOf(b)[2] || a.name.localeCompare(b.name));
+    for (const kind of ["health", "regression"]) {
+      const list = $(kind);
+      const mine = order.filter(c => (c.kind === "KIND_REGRESSION") === (kind === "regression"));
+      $(kind + "-section").hidden = !mine.length;
+      mine.forEach((c, i) => {
+        const key = JSON.stringify([c.state, c.running, c.detail, c.remediation, c.rate_hz, c.timeout_ms]);
+        let row = rows.get(c.name);
+        if (!row || row.key !== key) {
+          const node = buildRow(c);
+          if (row) {
+            const focused = row.node.contains(document.activeElement);
+            const open = row.node.querySelector("details")?.open;
+            row.node.replaceWith(node);
+            if (open && node.querySelector("details")) node.querySelector("details").open = true;
+            if (focused) node.querySelector("button").focus();
+          }
+          row = { key, node };
+          rows.set(c.name, row);
+        }
+        if (list.children[i] !== row.node) list.insertBefore(row.node, list.children[i] || null);
+      });
+      while (list.children.length > mine.length) list.lastChild.remove();
+    }
+    const health = checks.filter(c => c.kind !== "KIND_REGRESSION");
+    const count = rank => health.filter(c => stateOf(c)[2] === rank).length;
+    const passed = health.filter(c => c.state === "STATE_PASSED").length;
+    $("summary").textContent = [`${passed} of ${health.length} passing`, count(0) && `${count(0)} failing`,
+      count(1) && `${count(1)} warning`].filter(Boolean).join(" · ");
+    tick();
+  }
+
+  function tick() {
+    for (const c of checks) {
+      const w = rows.get(c.name)?.node.querySelector(".hc-when");
+      if (w) w.textContent = when(c);
+    }
+  }
+
+  function fail(text) { $("error").textContent = text || ""; $("error").hidden = !text; }
+
+  async function refresh() {
+    clearTimeout(timer);
+    const mine = ++generation;
+    try {
+      const r = await fetch(BASE + "/api/checks");
+      const d = await r.json();
+      if (mine !== generation) return;
+      if (!r.ok) throw new Error(d.error);
+      skew = d.now * 1000 - Date.now();
+      checks = d.checks;
+      render();
+      if ($("error").dataset.from !== "run") fail("");
+    } catch (e) {
+      if (mine !== generation) return;
+      $("error").dataset.from = "refresh";
+      fail("Could not read the checks, so what is shown may be out of date: " + e.message);
+    }
+    if (!document.hidden) timer = setTimeout(refresh, checks.some(c => c.running) ? 1500 : 5000);
+  }
+
+  function confirmRun(c) {
+    const regression = c.kind === "KIND_REGRESSION";
+    if (!regression && c.timeout_ms < LONG_MS) return true;
+    return confirm([`Run ${c.name}?`,
+      EXCLUSIVE.has(c.name) ? "It is a heavy check that needs the machine to itself, for example its GPU. Avoid it on battery."
+        : regression ? "Regression checks can be heavy. Avoid them on battery." : "",
+      `It may take up to ${span(c.timeout_ms)} and cannot be stopped from here.`].filter(Boolean).join("\n\n"));
+  }
+
+  document.addEventListener("click", async e => {
+    const b = e.target.closest("button[data-run]");
+    const c = b && checks.find(c => c.name === b.dataset.run);
+    if (!c || b.getAttribute("aria-disabled") === "true" || !confirmRun(c)) return;
+    b.setAttribute("aria-disabled", true);
+    delete $("error").dataset.from;
+    fail("");
+    try {
+      const r = await fetch(BASE + "/api/run", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: c.name }),
+      });
+      if (!r.ok) throw new Error((await r.json()).error);
+    } catch (err) {
+      $("error").dataset.from = "run";
+      fail(`Could not run ${c.name}: ${err.message}`);
+      b.setAttribute("aria-disabled", false);
+    }
+    refresh();
+  });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+
+  setInterval(tick, 1000);
+  refresh();
+</script>
+</body>
+</html>
