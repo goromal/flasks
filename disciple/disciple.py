@@ -191,6 +191,8 @@ def do_ingest(db_path, force=False):
 
 app = flask.Flask(__name__)
 app.secret_key = b"disciple_secret_key_change_in_prod"
+# Cookies are shared by every app on the host, so the default name would clash.
+app.config["SESSION_COOKIE_NAME"] = "disciple_session"
 bp = flask.Blueprint("disciple", __name__)
 
 

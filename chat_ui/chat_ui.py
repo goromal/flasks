@@ -231,6 +231,8 @@ def create_app(ollama, default_model, username, password_hash, secret_key=None,
 
     app = flask.Flask(__name__)
     app.secret_key = secret_key or os.urandom(24)
+    # Cookies are shared by every app on the host, so the default name would clash.
+    app.config["SESSION_COOKIE_NAME"] = "chat_ui_session"
     app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(minutes=20)
     app.config.setdefault("WTF_CSRF_ENABLED", True)
     app.config["MAX_CONTENT_LENGTH"] = 4 * MAX_CHARS + 65536

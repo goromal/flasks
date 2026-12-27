@@ -49,6 +49,8 @@ def _load_secret_key():
 
 
 app.secret_key = _load_secret_key()
+# Cookies are shared by every app on the host, so the default name would clash.
+app.config["SESSION_COOKIE_NAME"] = "tester_session"
 
 
 # ── Database ──────────────────────────────────────────────────────────────────
