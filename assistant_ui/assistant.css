@@ -98,7 +98,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .error { color: var(--bad); }
 .main a { color: var(--link); }
-.frame { flex: 1; border: 0; width: 100%; background: #000; }
+.frame { flex: 1; min-height: 0; border: 0; width: 100%; background: #000; }
 /* The composer sits in .main's flex column; it must not shrink when the
    phone keyboard opens and squeezes the iframe. */
 .main .agent-composer-host { flex: 0 0 auto; }
@@ -140,4 +140,12 @@ body.in-session .anix-page-controls { display: none !important; }  /* theirs is 
     .list .kill, .list .rename { width: 28px; height: 28px; }
     .sb-status { max-width: 60vw; }
     .sb-status .pre { display: none; }
+}
+/* With the phone keyboard open there is no room for the headers above the
+   terminal, which would push the composer and keys off the bottom. */
+@media (max-width: 700px), (max-height: 500px) {
+    body.in-session.keyboard-open .top { display: none; }
+}
+@media (max-width: 700px) {
+    body.in-session.keyboard-open .side { display: none; }
 }

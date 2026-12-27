@@ -185,6 +185,7 @@
     if (open && !initialized) { initialized = true; init(); }
   }
   toggle.addEventListener('click', () => setOpen(panel.hidden));
+  AgentTerminal.keepAboveKeyboard(panel);
 
   const savedWidth = store.get(WIDTH_KEY);
   if (savedWidth) document.documentElement.style.setProperty('--agent-w', savedWidth);

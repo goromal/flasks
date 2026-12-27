@@ -597,6 +597,8 @@ def test_terminal_page_has_agents_navigation_and_embeds_ttyd(configured_app):
     assert b"term.paste(text)" in response.data
     assert b"startMomentum" in response.data
     assert b"enterCopyMode" not in response.data
+    # The controls at the bottom stay above the phone keyboard.
+    assert b"AgentTerminal.keepAboveKeyboard(document.body)" in response.data
     assert b'id="composer"' in response.data
     assert b"AgentComposer.mount(" in response.data
     assert b"agent-composer__send" in response.data
