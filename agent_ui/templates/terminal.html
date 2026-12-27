@@ -7,7 +7,7 @@
   <style>
     html, body { width: 100%; height: 100%; margin: 0; background: #000; }
     body { display: flex; flex-direction: column; }
-    iframe { flex: 1 1 auto; width: 100%; border: 0; background: #000; }
+    iframe { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; background: #000; }
     #composer { flex: 0 0 auto; }
     .agents-link {
       position: fixed;
@@ -63,6 +63,7 @@
       // Key bar + touch controls (shared flasks/shared/agent_terminal.js).
       var terminal = AgentTerminal.mount(document.getElementById("term"), { className: "keys" });
       document.body.appendChild(terminal.nav);
+      AgentTerminal.keepAboveKeyboard(document.body);
 
       // Composer (shared flasks/shared/agent_composer.js): typed text is posted to
       // the backend, which pastes it into the tmux pane via agent-send.

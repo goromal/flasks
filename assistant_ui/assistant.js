@@ -435,5 +435,6 @@
     } catch { loginView(); return; }
     await start();
   }
+  AgentTerminal.keepAboveKeyboard(document.body);
   init();
 })();
