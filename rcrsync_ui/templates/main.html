@@ -63,6 +63,10 @@
     pre { background: var(--code) !important; color: #d6dbe4 !important; padding: 10px; border-radius: 7px; max-height: 340px;
       overflow: auto; font-size: .78rem; white-space: pre-wrap; overflow-wrap: anywhere; margin: 10px 0 0; }
     label.verbose { font-size: .85rem; color: var(--muted); display: flex; gap: 5px; align-items: center; }
+    .ig-list { list-style: none; padding: 0; margin: 12px 0; }
+    .ig-list li { display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 6px 0; border-top: 1px solid var(--line); }
+    .ig-list .path { color: var(--ink); font-size: .88rem; }
     @media (max-width: 520px) { .stats { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -78,6 +82,17 @@
   <div id="error" class="alert" hidden></div>
   <section id="job" hidden></section>
   <section class="grid" id="dirs"><div class="rs-sub">Loading…</div></section>
+  <section id="ignore" class="rs-card" style="margin-top:14px" hidden>
+    <div class="rs-head"><span class="name">Fine without a cloud copy</span><span class="path" id="ig-file"></span></div>
+    <div class="rs-sub">The home_coverage health check on this machine skips these paths. Changes apply at its next run, within 10 minutes.</div>
+    <ul class="ig-list" id="ig-list"></ul>
+    <form class="rs-controls" id="ig-form">
+      <input type="text" id="ig-path" placeholder="path in the home directory, e.g. Downloads" aria-label="Path to ignore" list="ig-suggest">
+      <datalist id="ig-suggest"></datalist>
+      <button type="submit">Ignore</button>
+    </form>
+    <p class="missing" id="ig-note" role="status" style="margin:10px 0 0" hidden></p>
+  </section>
 </main>
 <script>
   const sub = {{ subdomain | tojson }};
@@ -249,6 +264,49 @@
     refresh();
   });
 
+  const igEl = document.getElementById("ignore");
+  const igNote = document.getElementById("ig-note");
+  function note(text) { igNote.textContent = text || ""; igNote.hidden = !text; }
+
+  async function loadIgnore() {
+    try {
+      const r = await fetch(sub + "/api/ignore");
+      const d = await r.json();
+      igEl.hidden = d.enabled === false;
+      if (!r.ok) { note(d.error); return; }
+      if (igEl.hidden) return;
+      document.getElementById("ig-file").textContent = d.file;
+      document.getElementById("ig-list").innerHTML =
+        d.builtin.map(p => `<li><span class="path">~/${esc(p)}</span><span class="rs-sub">set in Nix</span></li>`).join("") +
+        d.ignore.map(p => `<li><span class="path">~/${esc(p)}</span><button data-remove="${esc(p)}" aria-label="Stop ignoring ${esc(p)}">Remove</button></li>`).join("");
+      document.getElementById("ig-suggest").innerHTML = d.suggestions.map(p => `<option value="${esc(p)}">`).join("");
+    } catch (e) { igEl.hidden = false; note("Could not load the ignore list: " + e); }
+  }
+
+  async function editIgnore(action, path) {
+    note("");
+    try {
+      const r = await fetch(sub + "/api/ignore", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, path }),
+      });
+      const d = await r.json();
+      note(d.error || d.warning);
+      if (r.ok) { await loadIgnore(); refresh(); }
+      return r.ok;
+    } catch (e) { note("Could not save: " + e); return false; }
+  }
+
+  document.getElementById("ig-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    const input = document.getElementById("ig-path");
+    if (input.value.trim() && await editIgnore("add", input.value)) input.value = "";
+  });
+  document.getElementById("ig-list").addEventListener("click", e => {
+    const b = e.target.closest("button[data-remove]");
+    if (b) editIgnore("remove", b.dataset.remove);
+  });
+
+  loadIgnore();
   refresh();
 </script>
 </body>
