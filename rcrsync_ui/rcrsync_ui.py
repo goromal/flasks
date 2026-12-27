@@ -249,7 +249,8 @@ def create_app(cfg, rcrsync="rcrsync", subdomain=""):
 
     @bp.route("/")
     def index():
-        return render_template("main.html", subdomain=subdomain)
+        return render_template("main.html", subdomain=subdomain,
+                               health_url=(cfg["coverage"] or {}).get("health_url"))
 
     @bp.route("/api/status")
     def status():
@@ -293,10 +294,14 @@ def create_app(cfg, rcrsync="rcrsync", subdomain=""):
             entries = read_ignore(coverage["ignore_file"])
         except (OSError, ValueError) as e:
             return jsonify({"error": f"could not read the ignore list: {e}"}), 500
-        known = {*entries, *coverage["ignore"], *(d["dirname"] for d in cfg["dirs"])}
+        home = cfg["home_dir"]
+        synced = [d["dirname"] for d in cfg["dirs"]]
+        # Uncovered folders for home_coverage, then parts of synced ones for sync_*.
+        names = local_subdirs(home) + [f"{d}/{n}" for d in synced for n in local_subdirs(os.path.join(home, d))]
+        known = {*entries, *coverage["ignore"], *synced}
         return jsonify({"enabled": True, "file": coverage["ignore_file"], "builtin": coverage["ignore"],
                         "ignore": entries,
-                        "suggestions": [n for n in local_subdirs(cfg["home_dir"]) if n not in known]})
+                        "suggestions": [n for n in names if n not in known]})
 
     @bp.route("/api/ignore", methods=["POST"])
     def ignore_post():

@@ -112,6 +112,7 @@ def create_app(
     upgrade_bin="anix-upgrade",
     state_dir=DEFAULT_STATE_DIR,
     bitctl_bin=None,
+    health_page=None,
     uptime=read_uptime,
     upgraded=read_upgraded,
     reboot_cmd=None,
@@ -154,7 +155,10 @@ def create_app(
         if not bitctl_bin:
             return jsonify({"error": "bitd is not installed on this machine"}), 404
         try:
-            return jsonify({"checks": bit_checks(bitctl_bin)})
+            body = {"checks": bit_checks(bitctl_bin)}
+            if health_page:
+                body["page"] = health_page
+            return jsonify(body)
         except RuntimeError as e:
             return jsonify({"error": str(e)}), 503
 
@@ -317,6 +321,12 @@ def main():
         help="Path to bitctl; enables the read-only health API",
     )
     parser.add_argument(
+        "--health-page",
+        type=str,
+        default=None,
+        help="Path of this machine's Health Checks page, linked from Nexus",
+    )
+    parser.add_argument(
         "--reboot-cmd",
         type=str,
         default=None,
@@ -328,6 +338,7 @@ def main():
         args.anix_upgrade_bin,
         args.state_dir,
         args.bitctl_bin,
+        health_page=args.health_page,
         reboot_cmd=shlex.split(args.reboot_cmd) if args.reboot_cmd else None,
     )
     app.run(host="0.0.0.0", port=args.port, debug=False, threaded=True)

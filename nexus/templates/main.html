@@ -142,6 +142,7 @@
   <div class="d-flex align-items-center justify-content-between border-bottom px-3 py-2">
     <h5 class="mb-0">Health <span class="text-muted small" id="health-host"></span></h5>
     <div class="d-flex gap-1">
+      <a class="btn btn-sm btn-outline-primary" id="health-page" hidden>Run checks &rarr;</a>
       <button class="btn btn-sm btn-outline-secondary" onclick="loadHealth()">Reload</button>
       <button class="btn btn-sm btn-outline-secondary" onclick="$('health-dialog').close()" aria-label="Close">&times;</button>
     </div>
@@ -453,6 +454,11 @@ async function loadHealth() {
     const data = await r.json();
     if (host !== healthHost) return;
     if (!r.ok) { body.innerHTML = `<div class="text-danger py-2">${esc(data.error || 'Failed')}</div>`; return; }
+    const home = machines.find(m => m.host === host)?.home_url;
+    if (data.page && home) {
+      $('health-page').href = new URL(data.page, home).href;
+      $('health-page').hidden = false;
+    }
     const checks = data.checks || [];
     if (!checks.length) { body.innerHTML = '<div class="text-muted py-2">No checks configured.</div>'; return; }
     checks.sort((a, b) => severity(a) - severity(b) || a.name.localeCompare(b.name));
@@ -468,6 +474,7 @@ async function loadHealth() {
 
 function showHealth(host) {
   healthHost = host;
+  $('health-page').hidden = true;
   $('health-host').textContent = `${host}.local`;
   $('health-dialog').showModal();
   loadHealth();

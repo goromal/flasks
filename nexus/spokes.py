@@ -117,14 +117,15 @@ class Spokes:
         try:
             # The short probe timeout: this runs inside every machine-list poll.
             # health() caches the summary on success.
-            return summarize_health(self.health(host, ip, upgrade_path, timeout=self.timeout))
+            return summarize_health(self.health(host, ip, upgrade_path, timeout=self.timeout)["checks"])
         except SpokeError:
             with self._health_lock:
                 self._health_cache[host] = (now, None)
             return None
 
     def health(self, host, ip, upgrade_path, timeout=HEALTH_TIMEOUT_S):
-        """The spoke's latest bitd check results (list of dicts)."""
+        """The spoke's latest bitd check results (`checks`, a list of dicts) and
+        the path of its Health Checks page (`page`, None without one)."""
         try:
             raw = self._request(
                 host,
@@ -138,14 +139,18 @@ class Spokes:
                 raise SpokeError("No health API on this machine yet; upgrade it", status=404)
             raise
         try:
-            checks = json.loads(raw)["checks"]
+            data = json.loads(raw)
+            checks, page = data["checks"], data.get("page")
             summary = summarize_health(checks)
         except (ValueError, KeyError, TypeError, AttributeError):
             raise SpokeError("invalid health response")
         # A full fetch (e.g. the Health dialog) also refreshes the list's summary.
         with self._health_lock:
             self._health_cache[host] = (time.monotonic(), summary)
-        return checks
+        # A lone leading slash keeps the link on that machine.
+        if not isinstance(page, str) or not page.startswith("/") or page.startswith("//"):
+            page = None
+        return {"checks": checks, "page": page}
 
     def start_run(self, host, ip, upgrade_path, opts):
         payload = {k: opts[k] for k in OPTION_KEYS if opts.get(k)}

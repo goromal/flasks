@@ -83,11 +83,11 @@
   <section id="job" hidden></section>
   <section class="grid" id="dirs"><div class="rs-sub">Loading…</div></section>
   <section id="ignore" class="rs-card" style="margin-top:14px" hidden>
-    <div class="rs-head"><span class="name">Fine without a cloud copy</span><span class="path" id="ig-file"></span></div>
-    <div class="rs-sub">The home_coverage health check on this machine skips these paths. Changes apply at its next run, within 10 minutes.</div>
+    <div class="rs-head"><span class="name">Ignored by health checks</span><span class="path" id="ig-file"></span></div>
+    <div class="rs-sub">On this machine, <code>home_coverage</code> and the <code>sync_*</code> checks skip these paths, inside synced directories too. rcrsync still transfers them. A change applies at each check's next run{% if health_url %}, or <a href="{{ health_url }}">run one now</a>{% endif %}.</div>
     <ul class="ig-list" id="ig-list"></ul>
     <form class="rs-controls" id="ig-form">
-      <input type="text" id="ig-path" placeholder="path in the home directory, e.g. Downloads" aria-label="Path to ignore" list="ig-suggest">
+      <input type="text" id="ig-path" placeholder="path in the home directory, e.g. Downloads or secrets/google" aria-label="Path to ignore" list="ig-suggest">
       <datalist id="ig-suggest"></datalist>
       <button type="submit">Ignore</button>
     </form>
