@@ -1,6 +1,8 @@
+import io
 import os
 
 import pytest
+from PIL import Image
 
 import cozy
 import queue_store
@@ -948,6 +950,40 @@ def test_queue_image_is_cacheable(queue_ctx):
     r = c.get("/cozy/api/queue/image?id=" + jid)
     assert r.status_code == 200
     assert "immutable" in r.headers.get("Cache-Control", "")
+
+
+def test_queue_image_thumb(queue_ctx):
+    c, qs, sched, run_lock = queue_ctx
+    _login(c)
+    jid = "a" * 32
+    url = "/cozy/api/queue/image?id=" + jid
+    assert c.get(url + "&thumb=1").status_code == 404
+    Image.new("RGB", (1000, 2000)).save(qs.image_path(jid), "PNG")
+    r = c.get(url + "&thumb=1")
+    assert r.mimetype == "image/jpeg"
+    assert "immutable" in r.headers["Cache-Control"]
+    assert Image.open(io.BytesIO(r.data)).size == (360, 720)
+    full = c.get(url)
+    assert full.mimetype == "image/png"
+    assert Image.open(io.BytesIO(full.data)).size == (1000, 2000)
+
+
+def test_queue_image_thumb_falls_back_to_full_image(queue_ctx):
+    c, qs, sched, run_lock = queue_ctx
+    _login(c)
+    jid = "a" * 32
+    open(qs.image_path(jid), "wb").write(b"IMG")
+    r = c.get("/cozy/api/queue/image?thumb=1&id=" + jid)
+    assert r.status_code == 200 and r.data == b"IMG"
+    assert r.headers["Cache-Control"] == "no-store"
+
+
+def test_queue_gallery_loads_thumbs_and_opens_full_image(queue_ctx):
+    c, qs, sched, run_lock = queue_ctx
+    _login(c)
+    body = c.get("/cozy/").get_data(as_text=True)
+    assert 'img.src = url + "&thumb=1"' in body
+    assert 'window.open(url, "_blank")' in body
 
 
 def test_queue_results_use_stable_image_url(queue_ctx):

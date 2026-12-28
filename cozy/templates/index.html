@@ -1698,6 +1698,16 @@
             window.scrollTo(0, 0);
         }
 
+        // A gallery tile shows the small preview; only a click fetches the
+        // full-resolution image.
+        function resultImage(url) {
+            const img = document.createElement("img");
+            img.decoding = "async";
+            img.src = url + "&thumb=1";
+            img.addEventListener("click", () => window.open(url, "_blank"));
+            return img;
+        }
+
         // Result images live at immutable, id-based paths, so their URLs are
         // stable (no cache-buster). Only rebuild the gallery when the result
         // set actually changes; otherwise leave the already-loaded thumbnails
@@ -1714,18 +1724,12 @@
             results.forEach(j => {
                 const fig = document.createElement("figure");
                 if (j.has_image) {
-                    const img = document.createElement("img");
-                    img.src = root + "api/queue/image?id=" + encodeURIComponent(j.id);
-                    img.addEventListener("click", () => window.open(img.src, "_blank"));
-                    fig.appendChild(img);
+                    fig.appendChild(resultImage(
+                        root + "api/queue/image?id=" + encodeURIComponent(j.id)));
                     if (j.has_crop) {
-                        const ci = document.createElement("img");
+                        const ci = resultImage(
+                            root + "api/queue/image?kind=crop&id=" + encodeURIComponent(j.id));
                         ci.className = "q-crop";
-                        ci.src = root + "api/queue/image?kind=crop&id=" + encodeURIComponent(j.id);
-                        ci.addEventListener("click", (ev) => {
-                            ev.stopPropagation();
-                            window.open(ci.src, "_blank");
-                        });
                         fig.appendChild(ci);
                     }
                 }
