@@ -152,6 +152,9 @@ def test_cropped_queue_job_writes_composite_and_crop(tmp_path):
     assert res["status"] == "success"
     with Image.open(store.crop_image_path(res["id"])) as im:
         assert im.size == (64, 64)
+    # Previews are built with the job, not on the gallery's first request.
+    assert os.path.exists(store.image_path(res["id"]) + ".thumb.jpg")
+    assert os.path.exists(store.crop_image_path(res["id"]) + ".thumb.jpg")
     with Image.open(store.image_path(res["id"])) as im:
         assert im.size == (200, 160)
         assert im.getpixel((64, 32)) == (200, 100, 50)

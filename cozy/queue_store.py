@@ -1,12 +1,14 @@
 """Persisted multi-job queue for cozy plus the scheduler that drains it.
 
 queue.json holds the pending job list, the running job, and finished results;
-per-job output images live under <state_dir>/queue/<id>.png. QueueStore owns the
+per-job output images live under <state_dir>/queue/<id>.png, each with a small
+<id>.png.thumb.jpg preview for the gallery. QueueStore owns the
 file (atomic temp+replace, RLock); Scheduler (added in a later change) runs the
 jobs.
 """
 import json
 import os
+import sys
 import threading
 import uuid
 
@@ -17,6 +19,7 @@ import image_refs
 import image_size
 import regions as regions_mod
 import runner
+import thumbnail
 import workflows
 
 REST_GAP_SECONDS = 30
@@ -106,6 +109,40 @@ class QueueStore:
         composite that is shown as the job's primary result."""
         return os.path.join(self.images_dir, job_id + "-crop.png")
 
+    def thumbnail_path(self, path):
+        """The preview of a result file (image_path or crop_image_path), built
+        on first use and kept beside it. None when it cannot be built, so the
+        caller can fall back to the file itself."""
+        thumb = path + ".thumb.jpg"
+        if os.path.exists(thumb):
+            return thumb
+        tmp = "%s.%s.tmp" % (thumb, uuid.uuid4().hex)
+        try:
+            data = thumbnail.make(path)
+            with open(tmp, "wb") as f:
+                f.write(data)
+            with self._lock:
+                # clear_results may have run during the decode; do not leave a
+                # preview behind for a result that is gone.
+                if not os.path.exists(path):
+                    os.remove(tmp)
+                    return None
+                os.replace(tmp, thumb)
+            return thumb
+        except Exception as e:  # noqa: BLE001 - a preview is never essential
+            print("cozy: no thumbnail for %s: %s" % (path, e), file=sys.stderr)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return None
+
+    def build_thumbnails(self, job_id):
+        """Build a finished job's previews ahead of the gallery asking."""
+        for path in (self.image_path(job_id), self.crop_image_path(job_id)):
+            if os.path.exists(path):
+                self.thumbnail_path(path)
+
     # -- queue editing -------------------------------------------------------
 
     def add_job(self, spec):
@@ -129,10 +166,11 @@ class QueueStore:
             data = self._read()
             for j in data["results"]:
                 for path in (self.image_path(j["id"]), self.crop_image_path(j["id"])):
-                    try:
-                        os.remove(path)
-                    except OSError:
-                        pass
+                    for p in (path, path + ".thumb.jpg"):
+                        try:
+                            os.remove(p)
+                        except OSError:
+                            pass
             data["results"] = []
             self._write(data)
 
@@ -504,6 +542,7 @@ class Scheduler:
             output_ref = crop.save_composite(
                 self.output_dir, source_path, composited,
                 basename) + image_refs.OUTPUT_SUFFIX
+        self.store.build_thumbnails(job["id"])
         self.store.finish_current(
             "success", output="queue/" + job["id"] + ".png", fit=fit_info,
             output_ref=output_ref)
@@ -599,6 +638,7 @@ class Scheduler:
                 job["id"], img, source_path, rect, basename,
                 (fit_info or {}).get("scale", 1.0),
                 saved[0] if saved else None)
+            self.store.build_thumbnails(job["id"])
             dur = self.store.finish_current(
                 "success", output="queue/" + job["id"] + ".png", fit=fit_info,
                 output_ref=output_ref)

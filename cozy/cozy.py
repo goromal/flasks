@@ -867,10 +867,20 @@ def create_app(store, workflows, workflow_dir, username, subdomain="/cozy",
                 else queue_store.image_path(job_id))
         if not os.path.exists(path):
             return flask.jsonify({"error": "no image"}), 404
+        mimetype = "image/png"
+        if flask.request.args.get("thumb") == "1":
+            thumb = queue_store.thumbnail_path(path)
+            if thumb is None:
+                # Show the full image instead, but uncached: the next load
+                # should get another chance at the preview.
+                resp = flask.send_file(path, mimetype=mimetype)
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+            path, mimetype = thumb, "image/jpeg"
         # Per-job result files are immutable (unique id-based path), so let the
         # browser cache them hard: the queue view re-renders on each poll and
         # must not re-fetch finished thumbnails.
-        resp = flask.send_file(path, mimetype="image/png")
+        resp = flask.send_file(path, mimetype=mimetype)
         resp.headers["Cache-Control"] = "private, max-age=31536000, immutable"
         return resp
 

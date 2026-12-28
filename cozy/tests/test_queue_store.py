@@ -133,3 +133,45 @@ def test_stage_remote_image_digest_still_keyed_on_remote_path(tmp_path, monkeypa
     a = queue_store.stage_remote_image(in_dir, "box", "/a/cat.heic")
     b = queue_store.stage_remote_image(in_dir, "box", "/b/cat.heic")
     assert a != b and a.endswith("-cat.png") and b.endswith("-cat.png")
+
+
+def _write_png(path, size, mode="RGB"):
+    from PIL import Image
+    Image.new(mode, size).save(path, "PNG")
+
+
+def test_thumbnail_is_small_and_removed_with_results(tmp_path):
+    from PIL import Image
+    s = _store(tmp_path)
+    s.add_job({"workflow": "imggen"})
+    jid = s.pop_next()["id"]
+    _write_png(s.image_path(jid), (1000, 2000), "RGBA")
+    _write_png(s.crop_image_path(jid), (100, 50))
+    s.build_thumbnails(jid)
+    with Image.open(s.thumbnail_path(s.image_path(jid))) as im:
+        assert im.format == "JPEG" and im.size == (360, 720)
+    with Image.open(s.thumbnail_path(s.crop_image_path(jid))) as im:
+        assert im.size == (100, 50)  # never upscaled
+    s.finish_current("success")
+    s.clear_results()
+    assert os.listdir(s.images_dir) == []
+
+
+def test_thumbnail_of_undecodable_file_is_none(tmp_path):
+    s = _store(tmp_path)
+    open(s.image_path("a"), "wb").write(b"IMG")
+    assert s.thumbnail_path(s.image_path("a")) is None
+    assert os.listdir(s.images_dir) == ["a.png"]
+
+
+def test_thumbnail_not_left_behind_by_a_concurrent_clear(tmp_path, monkeypatch):
+    s = _store(tmp_path)
+    path = s.image_path("a")
+    _write_png(path, (10, 10))
+
+    def make(p):
+        os.remove(p)
+        return b"JPEG"
+    monkeypatch.setattr(queue_store.thumbnail, "make", make)
+    assert s.thumbnail_path(path) is None
+    assert os.listdir(s.images_dir) == []
