@@ -116,9 +116,9 @@ class RepoSessions:
                 "in this exploration. Topic:\n\n" + topic
             )
             command += ["-e", "AGENT_FORK_ID=" + fork_id,
-                        "-e", "AGENT_FORK_PROMPT=" + prompt,
+                        "-e", tmux_arg("AGENT_FORK_PROMPT=" + prompt),
                         "-e", "AGENT_FORK_PARENT=" + parent,
-                        "-e", "AGENT_FORK_TITLE=" + clean_title(topic)]
+                        "-e", tmux_arg("AGENT_FORK_TITLE=" + clean_title(topic))]
         command += [self.session_command, self.repo_dir, agent]
         subprocess.run(command, check=True, timeout=10)
         return name
@@ -160,7 +160,7 @@ class RepoSessions:
         self._check_name(name)
         title = clean_title(title)
         command = self._base() + ["set-option", "-t", name]
-        command += ["@title", title] if title else ["-u", "@title"]
+        command += ["@title", tmux_arg(title)] if title else ["-u", "@title"]
         subprocess.run(command, check=True, timeout=10)
         return title
 
@@ -191,6 +191,11 @@ def forget_restore_record(socket, name):
         os.remove(path)
     except FileNotFoundError:
         pass
+
+
+def tmux_arg(text):
+    """tmux reads a trailing ";" on any argument as a command separator."""
+    return text[:-1] + "\\;" if text.endswith(";") else text
 
 
 def clean_title(title):

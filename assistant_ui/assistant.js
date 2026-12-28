@@ -29,27 +29,8 @@
     children.forEach((c) => node.append(c));
     return node;
   };
-  // iOS Safari offers to save a password whenever a form is submitted or a field
-  // looks secret (type="password" or a CSS -webkit-text-security mask). So the
-  // secret is a plain text field that only ever holds dots while the typed value
-  // lives in input.secret, and login posts by fetch with no <form> involved.
-  const secretInput = (placeholder) => {
-    const input = el('input', {
-      type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, placeholder,
-    });
-    const attrs = { autocorrect: 'off', 'data-1p-ignore': 'true', 'data-lpignore': 'true', 'data-bwignore': 'true', 'data-form-type': 'other' };
-    Object.entries(attrs).forEach(([k, v]) => input.setAttribute(k, v));
-    input.secret = '';
-    input.addEventListener('input', () => {
-      const shown = input.value, caret = input.selectionEnd;
-      const typed = shown.replace(/\u2022/g, ''), start = caret - typed.length;
-      const removed = input.secret.length + typed.length - shown.length;
-      input.secret = input.secret.slice(0, start) + typed + input.secret.slice(start + removed);
-      input.value = '\u2022'.repeat(input.secret.length);
-      input.setSelectionRange(caret, caret);
-    });
-    return input;
-  };
+  // Password field (shared flasks/shared/agent_secret.js); the value is input.secret.
+  const secretInput = (placeholder) => window.AgentSecret.mask(el('input', { placeholder }));
   // Terminal controls for the current view; torn down on any view change.
   let teardown = null;
   const show = (...nodes) => {
