@@ -1,6 +1,7 @@
-// Canonical copy. Agent UI, budget and Assistant use it through symlinks that
-// anixpkgs replaces with copies at build time; Folio's frontend/src/agent/composer.ts
-// is a port. Keep them in sync.
+// Shared by Agent UI, Budget, Assistant and Folio. The flasks apps use it through
+// symlinks that anixpkgs replaces with copies at build time; anixpkgs also builds
+// Folio's frontend with this version (folio's `npm run sync-shared` refreshes the
+// copy it keeps for standalone development).
 //
 // Native composer: phone keyboards (autocorrect, swipe, dictation) work in a
 // real textarea. Typed text is handed to the caller's `send` function, which

@@ -1,8 +1,9 @@
-// Agent terminal controls shared by Agent UI, Assistant and Budget: the
+// Agent terminal controls shared by Agent UI, Assistant, Budget and Folio: the
 // on-screen key bar (Select/Copy/Open URL/Paste, sticky Ctrl/Shift, Esc, Tab,
 // arrows, Enter, ^C) plus touch scrolling and selection for a same-origin ttyd
-// iframe. Folio's frontend/src/agent/terminalControls.ts is the TypeScript
-// mirror of this file; port any behavior change there too.
+// iframe. Folio uses this file too: anixpkgs builds its frontend with the
+// current version (folio keeps a copy in frontend/src/agent/shared for
+// standalone development; `npm run sync-shared` there refreshes it).
 //
 // Agent UI inlines this file with a Jinja include, so it must never contain
 // Jinja delimiters or a closing script tag.
@@ -246,6 +247,11 @@
         if (!next || next === doc) return;
         detach();
         doc = next;
+        // iOS zooms the page into a focused field whose text is under 16px, and
+        // stays zoomed; xterm's hidden input is such a field.
+        const style = doc.createElement('style');
+        style.textContent = '.xterm-helper-textarea { font-size: 16px !important; }';
+        (doc.head || doc.documentElement).append(style);
         const opts = { capture: true, passive: false };
         doc.addEventListener('touchstart', onStart, opts);
         doc.addEventListener('touchmove', onMove, opts);

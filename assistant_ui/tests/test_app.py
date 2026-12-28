@@ -47,6 +47,7 @@ class AppTest(unittest.TestCase):
         self.assertIn("/assistant/static/assistant.js", body)
         self.assertIn("/assistant/static/agent_composer.js", body)
         self.assertIn("/assistant/static/agent_terminal.js", body)
+        self.assertIn("/assistant/static/agent_secret.js", body)
         script = self.client.get("/assistant/static/assistant.js")
         self.assertEqual(script.status_code, 200)
         self.assertIn("AgentTerminal.mount(", script.get_data(as_text=True))

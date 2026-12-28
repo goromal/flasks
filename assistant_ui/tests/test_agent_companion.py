@@ -188,6 +188,9 @@ class RepoSessionsTest(unittest.TestCase):
         self.assertEqual(self.calls[-1], ["tmux", "-L", "assistant-agent", "set-option", "-t",
                                           name, "-u", "@title"])
         self.assertEqual(len(mgr.rename(name, "x" * 500)), 80)
+        # tmux would drop a bare trailing ";" as a command separator.
+        self.assertEqual(mgr.rename(name, "Triage;"), "Triage;")
+        self.assertEqual(self.calls[-1][-1], "Triage\\;")
 
     def test_rename_rejects_bad_names(self):
         subprocess.run = self._fake_run()
@@ -519,6 +522,9 @@ class AgentComposerStaticTest(unittest.TestCase):
         r = client.get("/assistant/static/agent_terminal.js")
         self.assertEqual(r.status_code, 200)
         self.assertIn(b"window.AgentTerminal = ", r.data)
+        r = client.get("/assistant/static/agent_secret.js")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(b"window.AgentSecret = ", r.data)
 
 
 if __name__ == "__main__":
