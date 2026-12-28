@@ -168,7 +168,10 @@
       const lines = Math.trunc(scrollRemainder / step);
       if (!lines) return;
       scrollRemainder -= lines * step;
-      const seq = '\x1b[<' + (lines > 0 ? 80 : 81) + ';1;1M';
+      // Point at mid-screen: Codex ignores the wheel over its pinned prompt
+      // header (top row) and over its input box (bottom rows).
+      const at = Math.ceil(term.cols / 2) + ';' + Math.ceil(term.rows / 2);
+      const seq = '\x1b[<' + (lines > 0 ? 80 : 81) + ';' + at + 'M';
       term.input(seq.repeat(Math.min(Math.abs(lines), 200)), false);
     }
     function stopMomentum() {
