@@ -150,6 +150,49 @@
   <p id="csv-save-status"></p>
 
   <script>
+    // POST JSON and call onEvent for each streamed event. Throws on an HTTP
+    // error, a dropped connection, or a stream that ends without its final
+    // "done" event. err.dropped marks the cases where the server may have
+    // uploaded more than it managed to report.
+    async function postAndStream(url, body, onEvent) {
+      let finished = false;
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(body)
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          const httpError = new Error(err.error || `server returned HTTP ${resp.status}`);
+          httpError.http = true;
+          throw httpError;
+        }
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        while (true) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, {stream: true});
+          const lines = buf.split('\n');
+          buf = lines.pop();
+          for (const line of lines) {
+            if (!line.startsWith('data: ')) continue;
+            const data = JSON.parse(line.slice(6));
+            if (data.done) finished = true;
+            else onEvent(data);
+          }
+        }
+        if (!finished) throw new Error('stream ended early');
+      } catch (e) {
+        if (finished) return;
+        if (!e.http) e.dropped = true;
+        throw e;
+      }
+    }
+
     // --- Put Task form ---
     document.getElementById('date').valueAsDate = new Date();
 
@@ -174,46 +217,35 @@
       resultsList.innerHTML = '';
       resultsList.style.display = 'block';
       let hasError = false;
+      let uploaded = 0;
 
-      const resp = await fetch('submit', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({name, notes, date, until})
-      });
-
-      if (!resp.ok) {
-        const err = await resp.json().catch(() => ({error: 'Unknown error'}));
+      const addResult = (text, className) => {
         const li = document.createElement('li');
-        li.textContent = 'Error: ' + err.error;
-        li.className = 'error';
+        li.textContent = text;
+        li.className = className;
         resultsList.appendChild(li);
-        btn.disabled = false;
-        return;
-      }
+      };
 
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      while (true) {
-        const {done, value} = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, {stream: true});
-        const lines = buf.split('\n');
-        buf = lines.pop();
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          const data = JSON.parse(line.slice(6));
-          if (data.done) continue;
-          const li = document.createElement('li');
+      try {
+        await postAndStream('submit', {name, notes, date, until}, data => {
           if (data.status === 'ok') {
-            li.textContent = data.date + ' \u2713';
-            li.className = 'ok';
+            uploaded++;
+            addResult(data.date + ' \u2713', 'ok');
           } else {
-            li.textContent = data.date + ' \u2717 \u2014 ' + data.message;
-            li.className = 'error';
+            addResult(data.date + ' \u2717 \u2014 ' + data.message, 'error');
             hasError = true;
           }
-          resultsList.appendChild(li);
+        });
+      } catch (e) {
+        hasError = true;
+        if (!e.dropped) {
+          addResult('Error: ' + e.message, 'error');
+        } else if (uploaded > 0) {
+          addResult('Connection lost. Dates marked \u2713 above were uploaded; the next one may have been too. ' +
+                    'Check your task list, then change the start date before retrying to avoid duplicates.', 'error');
+        } else {
+          addResult('Connection lost before any date was confirmed. ' +
+                    'Check your task list for the first date before retrying.', 'error');
         }
       }
 
@@ -362,35 +394,16 @@
       errEl.style.display = 'none';
       buildCalendar(startDate, endDate);
 
-      const resp = await fetch('spec-submit', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({start_date: startDate, end_date: endDate})
-      });
-
-      if (!resp.ok) {
-        const err = await resp.json().catch(() => ({error: 'Unknown error'}));
-        errEl.textContent = 'Error: ' + err.error;
-        errEl.style.display = 'block';
-        btn.disabled = false;
-        return;
-      }
-
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      while (true) {
-        const {done, value} = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, {stream: true});
-        const lines = buf.split('\n');
-        buf = lines.pop();
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          const data = JSON.parse(line.slice(6));
-          if (data.done) continue;
+      try {
+        await postAndStream('spec-submit', {start_date: startDate, end_date: endDate}, data => {
           updateCalendarCell(data.date, data.status, data.tasks, data.message);
-        }
+        });
+      } catch (e) {
+        errEl.textContent = e.dropped
+          ? 'Connection lost. Dates still blank below are unconfirmed. ' +
+            'It is safe to upload the same range again: tasks that already exist are skipped.'
+          : 'Error: ' + e.message;
+        errEl.style.display = 'block';
       }
 
       btn.disabled = false;
