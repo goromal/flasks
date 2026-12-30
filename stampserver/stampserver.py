@@ -3,6 +3,7 @@ import hashlib
 import io
 import os
 import json
+import logging
 import sys
 import argparse
 import threading
@@ -41,6 +42,7 @@ from fileops import (
 from mediaops import edit_and_stamp
 from jobs import EditJobs
 from views import ViewStore, view_files
+import recents
 
 # Video containers the server can surface and edit. MOV (QuickTime) is treated
 # like MP4 -- ffmpeg/OpenCV handle either container, and it plays natively in
@@ -306,6 +308,8 @@ class StampServer:
             return skipped
         _, skipped = move_subtree(RES_DIR, os.listdir(RES_DIR), path, new_path)
         view_store.move_prefix(RES_DIR, path, new_path, keep_old=bool(skipped))
+        if not skipped:
+            _update_recents(recents.move_prefix, path, new_path)
         self.filelist = []
         return skipped
 
@@ -425,7 +429,8 @@ def index():
     res, msg = stampserver.load()
     stamps = stampserver.getstamps()
     listing = _listing()
-    page = dict(root="", stamps=stamps, views=views_index(listing), stamp_paths=stamp_paths(listing))
+    page = dict(root="", stamps=stamps, views=views_index(listing), stamp_paths=stamp_paths(listing),
+                recent_stamps=[join_stamp_path(p) for p in recents.top(RES_DIR)])
     if not res:
         return _render(err=True, msg=msg, file="", ftype="", nleft="?", **page)
     file, ftype, numleft = stampserver.getfile()
@@ -448,6 +453,14 @@ def stamp_paths(listing):
             yield from flatten(node["children"])
     return list(flatten(stamp_tree(listing)))
 
+def _update_recents(update, *paths):
+    """Update the directory's stamp history. The files are already stamped by
+    now, so failing to write it is reported without undoing or hiding that."""
+    try:
+        update(RES_DIR, *paths)
+    except OSError as e:
+        flask.flash(f"Stamped, but the recent stamps couldn't be saved: {e.strerror}")
+
 def _handle_stamp_post():
     text = flask.request.form["text"]
     try:
@@ -467,6 +480,8 @@ def _handle_stamp_post():
                 stampserver.stamp(result, copy=copy)
             elif copy:
                 stampserver.edit_current([], [], [], copy=True)
+            if result:
+                _update_recents(recents.record, result)
     except IdentityConflictError as e:
         flask.flash(_identity_conflict_message(e))
     except FileExistsError as e:
@@ -997,9 +1012,23 @@ def _jobs_since():
     return flask.session.get("jobs_since", 0)
 
 @app.before_request
+def hide_recent_stamps():
+    """The media directory is served as static files without a login; the stamp
+    history stored in it must not be."""
+    filename = (flask.request.view_args or {}).get("filename", "")
+    if flask.request.endpoint == "static" and os.path.basename(os.path.normpath(filename)).startswith(recents.RECENTS_FILE):
+        flask.abort(404)
+
+@app.before_request
 def refresh_session():
     flask.session.permanent = True
     flask.session.modified = True
+
+def quiet_logs():
+    """Log warnings and errors only. Request lines (INFO) would put media file
+    names in the journal, and Flask prints its startup banner unconditionally."""
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)
+    flask.cli.show_server_banner = lambda *args: None
 
 def run():
     global args
@@ -1008,6 +1037,7 @@ def run():
     login_manager.init_app(app)
     login_manager.login_view = url_for_prefix + "login"
     edit_jobs.start()
+    quiet_logs()
     app.run(host="0.0.0.0", port=args.port)
 
 if __name__ == "__main__":

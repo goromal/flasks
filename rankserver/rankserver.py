@@ -1,5 +1,6 @@
 import os
 import json
+import logging
 import sys
 import argparse
 import threading
@@ -257,6 +258,9 @@ def sort_step(state, enum_int):
         return (False, "RESTful sort timed out with incomplete steps", state)
     return (True, "", state)
 
+
+# Written by stampserver; keep in lockstep with stampserver/recents.py.
+STAMP_RECENTS_FILE = ".stamp_recents.json"
 
 app = flask.Flask(__name__, static_url_path=args.subdomain, static_folder=RES_DIR)
 app.secret_key = _secrets["secret_key"].encode()
@@ -867,9 +871,23 @@ def media(filename):
     return flask.send_file(src, mimetype=mime, max_age=86400, conditional=True)
 
 @app.before_request
+def hide_recent_stamps():
+    """The media directory is served as static files without a login; the stamp
+    history stored in it must not be."""
+    filename = (flask.request.view_args or {}).get("filename", "")
+    if flask.request.endpoint == "static" and os.path.basename(os.path.normpath(filename)).startswith(STAMP_RECENTS_FILE):
+        flask.abort(404)
+
+@app.before_request
 def refresh_session():
     flask.session.permanent = True
     flask.session.modified = True
+
+def quiet_logs():
+    """Log warnings and errors only. Request lines (INFO) would put media file
+    names in the journal, and Flask prints its startup banner unconditionally."""
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)
+    flask.cli.show_server_banner = lambda *args: None
 
 def run():
     global args
@@ -879,6 +897,7 @@ def run():
     app.register_blueprint(bp)
     login_manager.init_app(app)
     login_manager.login_view = "rank.login"
+    quiet_logs()
     app.run(host="0.0.0.0", port=args.port)
 
 if __name__ == "__main__":
