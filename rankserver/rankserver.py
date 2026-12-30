@@ -1,5 +1,6 @@
 import os
 import json
+import logging
 import sys
 import argparse
 import threading
@@ -882,6 +883,12 @@ def refresh_session():
     flask.session.permanent = True
     flask.session.modified = True
 
+def quiet_logs():
+    """Log warnings and errors only. Request lines (INFO) would put media file
+    names in the journal, and Flask prints its startup banner unconditionally."""
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)
+    flask.cli.show_server_banner = lambda *args: None
+
 def run():
     global args
     # Clear thumbnails/previews left behind by edited, removed or superseded
@@ -890,6 +897,7 @@ def run():
     app.register_blueprint(bp)
     login_manager.init_app(app)
     login_manager.login_view = "rank.login"
+    quiet_logs()
     app.run(host="0.0.0.0", port=args.port)
 
 if __name__ == "__main__":

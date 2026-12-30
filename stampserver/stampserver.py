@@ -3,6 +3,7 @@ import hashlib
 import io
 import os
 import json
+import logging
 import sys
 import argparse
 import threading
@@ -1023,6 +1024,12 @@ def refresh_session():
     flask.session.permanent = True
     flask.session.modified = True
 
+def quiet_logs():
+    """Log warnings and errors only. Request lines (INFO) would put media file
+    names in the journal, and Flask prints its startup banner unconditionally."""
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)
+    flask.cli.show_server_banner = lambda *args: None
+
 def run():
     global args
     global url_for_prefix
@@ -1030,6 +1037,7 @@ def run():
     login_manager.init_app(app)
     login_manager.login_view = url_for_prefix + "login"
     edit_jobs.start()
+    quiet_logs()
     app.run(host="0.0.0.0", port=args.port)
 
 if __name__ == "__main__":
