@@ -258,6 +258,9 @@ def sort_step(state, enum_int):
     return (True, "", state)
 
 
+# Written by stampserver; keep in lockstep with stampserver/recents.py.
+STAMP_RECENTS_FILE = ".stamp_recents.json"
+
 app = flask.Flask(__name__, static_url_path=args.subdomain, static_folder=RES_DIR)
 app.secret_key = _secrets["secret_key"].encode()
 # Cookies are shared by every app on the host, so the default name would clash.
@@ -865,6 +868,14 @@ def media(filename):
                                    conditional=True)
     mime = "video/quicktime" if src.lower().endswith(".mov") else "video/mp4"
     return flask.send_file(src, mimetype=mime, max_age=86400, conditional=True)
+
+@app.before_request
+def hide_recent_stamps():
+    """The media directory is served as static files without a login; the stamp
+    history stored in it must not be."""
+    filename = (flask.request.view_args or {}).get("filename", "")
+    if flask.request.endpoint == "static" and os.path.basename(os.path.normpath(filename)).startswith(STAMP_RECENTS_FILE):
+        flask.abort(404)
 
 @app.before_request
 def refresh_session():
