@@ -38,6 +38,27 @@ def get_rank_sources(cfg):
     return [s for s in cfg.get("rank_sources", []) if isinstance(s, dict)]
 
 
+def put_rank_source(sources, entry, replaces=None):
+    """Return `sources` with `entry` added, or updated in place.
+
+    `replaces` names the rank_dir being edited; it defaults to the entry's own
+    directory, so re-adding a source just changes its count. Position matters
+    (the first source wins a name collision), so an edit keeps it.
+    Raises ValueError if the edited source is gone or the new directory is
+    already another source.
+    """
+    path = entry["rank_dir"]
+    dirs = [s.get("rank_dir") for s in sources]
+    if replaces is not None and replaces not in dirs:
+        raise ValueError("That rank source no longer exists")
+    if replaces not in (None, path) and path in dirs:
+        raise ValueError("That directory is already a rank source")
+    old = path if replaces is None else replaces
+    if old not in dirs:
+        return sources + [entry]
+    return [entry if d == old else s for s, d in zip(sources, dirs)]
+
+
 def top_names(state, file_map, count):
     """Names at the top of a completed ranking, highest first."""
     if (not state.sorted or len(state.arr) != len(file_map)

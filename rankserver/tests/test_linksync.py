@@ -39,6 +39,19 @@ def test_rank_sources_follow_top_membership(tmp_path):
     assert linksync.sync_rank_sources(str(res), [(str(source), ["b.png", "c.png"])]) == []
 
 
+def test_dropped_rank_source_loses_its_links(tmp_path):
+    old, new, res = (tmp_path / d for d in ("old", "new", "res"))
+    for d in (old, new, res):
+        d.mkdir()
+    for f in (old / "a.png", old / "b.png", new / "b.png"):
+        _touch(f)
+    linksync.sync_rank_sources(str(res), [(str(old), ["a.png", "b.png"])])
+    assert linksync.sync_rank_sources(
+        str(res), [(str(new), ["b.png"]), (str(old), [])]) == []
+    assert _links(res) == {"b.png": os.path.join(os.path.realpath(str(new)), "b.png")}
+    assert (old / "a.png").is_file()
+
+
 def test_rank_source_never_deletes_its_own_target(tmp_path):
     res = tmp_path / "res"
     res.mkdir()
