@@ -20,7 +20,6 @@
     .machine-table td { vertical-align: middle; }
     .host-name { font-weight: 600; font-size: 1.15rem; text-decoration: none; }
     .host-name:hover { text-decoration: underline; }
-    .home-btn { font-weight: 600; padding: .45rem 1.1rem; }
     /* One line of machine tabs; scrolls sideways instead of wrapping on a phone. */
     #log-tabs { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; }
     #log-tabs .nav-link { white-space: nowrap; padding: .35rem .75rem; }
@@ -29,7 +28,7 @@
     /* anix-theme.css restyles .log-box with its own palette; match it when present. */
     :root[data-anix-theme] #log-tabs .nav-link.active { background: var(--anix-surface-alt); color: var(--anix-text); border-color: var(--anix-border) var(--anix-border) var(--anix-surface-alt); }
     #log-tabs:not(:empty) + .log-box { border-top-left-radius: 0; }
-    .row-offline .host-name { opacity: .6; }
+    :root[data-anix-theme] .machine-table .row-offline .host-name { color: var(--anix-muted); }
     /* Last-known list shown from the browser cache until the first live response. */
     .stale #machines { opacity: .55; }
     /* Version/meta (often a 40-char commit hash) would otherwise widen the table. */
@@ -48,28 +47,63 @@
     .changes-list .ver.lvl-minor { background: #1D76DB; color: #fff; border-color: #1D76DB !important; }
     .changes-list .ver.lvl-major { background: #0052AA; color: #fff; border-color: #0052AA !important; }
     .changes-list .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-    @media (max-width: 575px) {
-      .trunc { max-width: 5.5rem; }
-      .machine-table > :not(caption) > * > * { padding: .4rem .3rem; }
-      /* Stack Home/Health/Reboot/Forget so the table fits a phone without scrolling. */
-      .row-actions { flex-direction: column; align-items: stretch; }
-      .home-btn { padding: .4rem .6rem; }
+    .anix-console .btn-outline-secondary { color: var(--anix-muted); border-color: var(--anix-border); }
+    .anix-console .btn-outline-secondary:hover { color: var(--anix-text); background: var(--wash); }
+    .anix-console .form-check-input:checked { background-color: #255cd7 !important; }
+    .anix-console .form-check-input:indeterminate { background-color: #255cd7 !important; }
+    .anix-console .card, .anix-console details {
+      background: var(--anix-surface); border: 1px solid var(--line) !important;
+      border-radius: 12px; box-shadow: none !important;
+    }
+    #machines-card { overflow: hidden; }
+    :root[data-anix-theme] .machine-table th { color: var(--anix-muted) !important; font-weight: 550; font-size: 13px; }
+    :root[data-anix-theme] .machine-table :is(th,td) { padding: 15px 12px; border-color: var(--line) !important; }
+    .machine-table tr:last-child td { border: none; }
+    .machine-table .host-name { font-size: 16px; }
+    .machine-table .badge { font-weight: 550; font-size: 12px; }
+    .machine-table .small { font-size: 12px; }
+    .machine-table :first-child:is(td,th) { padding-left: 18px; }
+    .machine-table td:nth-child(2) { max-width: 280px; overflow-wrap: anywhere; }
+    .machine-table button.badge { padding: 8px; }
+    .machine-table button.badge:hover { text-decoration: underline; }
+    .machine-table .btn { padding: 6px; color: var(--anix-muted); }
+    .machine-table .btn:hover { background: var(--wash); }
+    .anix-console details { margin-bottom: 12px; padding: 16px 20px; }
+    summary { font-weight: 600; }
+    summary + * { margin-top: 16px; }
+    #bulk { position: sticky; bottom: 10px; z-index: 2; box-shadow: 0 4px 20px var(--anix-shadow) !important; }
+    #actions { background: var(--anix-surface); color: inherit; border: 1px solid var(--line); border-radius: 12px; min-width: 260px; }
+    #actions::backdrop { background: #0e162955; }
+    @media(max-width:800px) {
+      .machine-table :is(tbody,td) { display: block; }
+      .machine-table tr { display: grid; grid-template-columns: 32px 1fr 1fr 42px; padding: 12px 8px; border-bottom: 1px solid var(--line); }
+      :root[data-anix-theme] .machine-table :is(td,th):nth-child(n) { padding: 4px; border: none; min-width: 0; }
+      .machine-table td:nth-child(2) { grid-column: 2/4; max-width: none; }
+      .machine-table td:nth-child(3) { grid-column: 2; }
+      .machine-table td:nth-child(4) { grid-column: 3/5; }
+      .machine-table td:nth-child(5) { grid-column: 2/5; }
+      .machine-table td:last-child { grid-area: 1/4; }
+      .machine-table td[colspan]:last-child { grid-area: 1/1/2/5; }
+      .machine-table th:nth-child(n+3) { display: none; }
+      .trunc { max-width: 100%; }
+      #bulk { max-height: 55vh; overflow-y: auto; }
     }
   </style>
 </head>
-<body>
-<div class="container py-4" style="max-width:960px">
-  <div class="d-flex align-items-center justify-content-between mb-1">
-    <div class="d-flex align-items-center gap-2">
-      <h1 class="mb-0">Nexus</h1>
+<body class="anix-console">
+<header><nav class="shell"><b>ANIX</b><i>/</i>Nexus</nav></header>
+<main class="shell">
+  <div class="intro">
+    <div><h1>Nexus</h1>
+      <p><span id="summary">Discovering machines</span> · via {{ self_host }}.local
+      <span id="stale-note" hidden> · Last known state, refreshing…</span></p>
+    </div>
+    <div class="d-flex align-items-center gap-3">
       <span class="badge bg-light text-dark border" id="latest-badge" hidden
             title="ANIX_VERSION on anixpkgs master: what a default upgrade installs"></span>
+      <button class="btn btn-sm btn-outline-secondary" id="refresh-btn" onclick="refresh(true)">↻ Rediscover</button>
     </div>
-    <button class="btn btn-sm btn-outline-secondary" id="refresh-btn" onclick="refresh(true)">Rediscover</button>
   </div>
-  <p class="text-muted mb-4">LAN machines discovered over mDNS from <strong>{{ self_host }}.local</strong>
-    <span class="small" id="stale-note" hidden>&middot; showing last known state, refreshing&hellip;</span></p>
-
   <div class="card mb-4" id="machines-card">
     <div class="card-body p-0">
       <div class="table-responsive">
@@ -78,26 +112,20 @@
             <tr>
               <th style="width:2rem"><input class="form-check-input" type="checkbox" id="select-all" onchange="toggleAll(this.checked)" title="Select all upgradable machines"></th>
               <th>Machine</th>
-              <th>Status</th>
+              <th>Health</th><th>Version</th><th>Uptime</th>
               <th class="text-end">Actions</th>
             </tr>
           </thead>
           <tbody id="machines">
-            <tr><td colspan="4" class="text-muted text-center py-4">Discovering machines&hellip;</td></tr>
+            <tr><td colspan="6" class="text-muted text-center py-4">Discovering machines&hellip;</td></tr>
           </tbody>
         </table>
       </div>
     </div>
   </div>
 
-  <div class="card mb-4" id="changes-card" hidden>
-    <div class="card-body">
-      <h5 class="card-title">Recent changes <span class="small text-muted fw-normal">on anixpkgs master</span></h5>
-      <ul class="list-unstyled mb-0 changes-list" id="changes"></ul>
-    </div>
-  </div>
-
-  <div class="card mb-4">
+  <div id="run-result" class="small mb-2" role="status"></div>
+  <div class="card mb-4" id="bulk" hidden>
     <div class="card-body">
       <h5 class="card-title">Bulk upgrade</h5>
       <form id="upgrade-form">
@@ -128,16 +156,29 @@
           </div>
         </div>
         <button type="submit" class="btn btn-primary" id="run-btn" disabled>Upgrade 0 selected</button>
-        <span id="run-result" class="small ms-2"></span>
+
       </form>
     </div>
   </div>
 
-  <h5 class="mb-2">Log</h5>
+  <details id="changes-card" hidden>
+    <summary>Recent changes <span class="small text-muted fw-normal">on anixpkgs master</span></summary>
+    <ul class="list-unstyled mb-0 changes-list" id="changes"></ul>
+  </details>
+  <details id="logs">
+  <summary>Upgrade log</summary>
   <ul class="nav nav-tabs border-bottom-0" id="log-tabs" role="tablist"></ul>
   <div class="log-box" id="log">Pick a machine tab to follow its upgrade output.</div>
-</div>
-
+  </details>
+</main>
+<dialog id="actions">
+  <form method="dialog">
+    <div class="d-flex align-items-center justify-content-between mb-3">
+      <strong id="action-host"></strong><button class="btn btn-sm" aria-label="Close">×</button>
+    </div>
+    <div id="action-list" class="d-grid gap-2"></div>
+  </form>
+</dialog>
 <dialog id="health-dialog">
   <div class="d-flex align-items-center justify-content-between border-bottom px-3 py-2">
     <h5 class="mb-0">Health <span class="text-muted small" id="health-host"></span></h5>
@@ -201,14 +242,15 @@ function badge(m) {
   if (!m.online) return '<span class="badge bg-secondary">offline</span>';
   if (!m.can_upgrade) return '<span class="badge bg-light text-muted border">no upgrade UI</span>';
   const s = m.upgrade_status || 'idle';
-  const cls = {success: 'bg-success', failed: 'bg-danger', running: 'bg-warning text-dark'}[s] || 'bg-secondary';
+  if (s === 'idle') return '';
+  const cls = {success: 'bg-success-subtle text-success-emphasis', failed: 'bg-danger', running: 'bg-warning text-dark'}[s] || 'bg-secondary';
   const spin = s === 'running' ? '<span class="spinner-border spinner-border-sm me-1" style="width:.7rem;height:.7rem"></span>' : '';
   return `<span class="badge ${cls}">${spin}${esc(s)}</span>`;
 }
 
 function versionMark(m) {
-  if (m.behind_latest === true) return ` <span class="badge bg-warning text-dark" title="Behind master (${esc(latest)})">behind</span>`;
-  if (m.behind_latest === false) return ' <span class="badge bg-success-subtle text-success-emphasis border" title="Matches master">latest</span>';
+  if (m.behind_latest === true) return ` <span class="badge bg-warning-subtle text-warning-emphasis" title="Behind master (${esc(latest)})">behind</span>`;
+  if (m.behind_latest === false) return '';
   return '';
 }
 
@@ -216,13 +258,13 @@ function versionMark(m) {
 function healthMark(m) {
   const h = m.health;
   if (stale || !m.online || !h || !h.total) return '';
-  const count = `checks ${h.passing}/${h.total}`;
+  const count = `${h.passing}/${h.total} checks`;
   if (h.passing === h.total)
-    return ` <span class="badge bg-success-subtle text-success-emphasis border" title="All recurring bitd checks passing">${count}</span>`;
+    return `<button class="badge bg-success-subtle text-success-emphasis border-0" onclick="showHealth('${esc(m.host)}')" title="All recurring bitd checks passing">✓ ${h.passing}/${h.total} healthy</button>`;
   const failing = h.failing.length, warning = h.warning.length;
   const title = [failing && `Failing: ${h.failing.join(', ')}`, warning && `Warning: ${h.warning.join(', ')}`]
     .filter(Boolean).join('; ') || 'Some checks have not completed a run yet';
-  return ` <button type="button" class="badge border-0 ${failing ? 'bg-danger' : warning ? 'bg-warning text-dark' : 'bg-secondary'}"
+  return ` <button type="button" class="badge border-0 ${failing ? 'bg-danger' : warning ? 'bg-warning-subtle text-warning-emphasis' : 'bg-secondary'}"
     onclick="showHealth('${esc(m.host)}')" title="${esc(title)}">${failing || warning ? '&#9888; ' : ''}${count}</button>`;
 }
 
@@ -251,14 +293,23 @@ function settleReboots() {
   }
 }
 
+const actions = new Map();
+function openActions(host) {
+  $('action-host').textContent = host;
+  $('action-list').dataset.buttons = actions.get(host);
+  $('action-list').innerHTML = actions.get(host);
+  $('actions').showModal();
+}
 function render() {
+  actions.clear();
+  const online = machines.filter(m => m.online);
+  const behind = online.filter(m => m.behind_latest).length;
+  $('summary').textContent = `${machines.length} machines · ${online.length} online${behind ? ` · ${behind} online behind master` : ''}`;
   settleReboots();
   const rows = machines.map(m => {
     if (!selectable(m)) selected.delete(m.host);
-    const homeLink = `<a class="btn ${m.online ? 'btn-primary' : 'btn-outline-primary'} home-btn" href="${esc(m.home_url)}" title="${esc(m.home_url)}">Home &rarr;</a>`;
-    const healthCls = m.health?.failing?.length ? 'btn-danger' : m.health?.warning?.length ? 'btn-warning' : 'btn-outline-success';
     const healthBtn = m.can_upgrade && m.online && !stale
-      ? `<button class="btn btn-sm ${healthCls}" onclick="showHealth('${esc(m.host)}')" title="bitd check results">Health</button>` : '';
+      ? `<button class="btn btn-sm btn-outline-secondary" onclick="showHealth('${esc(m.host)}')" title="bitd check results">Health</button>` : '';
     const isRebooting = m.host in rebooting;
     const rebootBtn = m.can_upgrade && m.online && !stale
       ? `<button class="btn btn-sm btn-outline-danger" onclick="reboot('${esc(m.host)}')"
@@ -269,7 +320,7 @@ function render() {
     const unlisted = m.advertised === false && !m.is_self;
     const forgetBtn = (!m.online || unlisted) && !m.is_self
       ? `<button class="btn btn-sm btn-outline-danger" onclick="forget('${esc(m.host)}')" title="Remove from Nexus until it is rediscovered">Forget</button>` : '';
-    // The host name and Home both open home_url (the IP when linkable); the
+    // The host name opens home_url (the IP when linkable); the
     // mDNS name stays available as an alternate link.
     const ip = [m.ip ? `<span class="small text-muted">${esc(m.ip)}</span>` : '',
       m.mdns_url ? `<a class="small text-muted" href="${esc(m.mdns_url)}">${esc(m.mdns)}</a>` : ''].filter(Boolean).join(' · ');
@@ -294,24 +345,32 @@ function render() {
       ? `<div class="small text-muted">not advertised over mDNS; last seen ${esc(m.last_seen)}</div>` : '';
     const lastVer = !m.online && m.last_version
       ? `${versionMark({behind_latest: m.last_version_behind})}<span class="font-monospace small text-muted trunc mt-1" title="Last known version: ${esc(m.last_version)}">last: ${esc(m.last_version)}</span>` : '';
+    actions.set(m.host, rebootBtn + forgetBtn);
     return `<tr class="${m.online ? '' : 'row-offline'}">
-      <td><input class="form-check-input" type="checkbox" ${selectable(m) ? '' : 'disabled'}
+      <td><input class="form-check-input" type="checkbox" aria-label="Select ${esc(m.host)}" ${selectable(m) ? '' : 'disabled'}
            ${selected.has(m.host) ? 'checked' : ''} onchange="toggle('${esc(m.host)}', this.checked)"></td>
       <td><span class="dot ${m.online ? 'on' : 'off'} me-2" title="${m.online ? 'online' : 'offline'}"></span>
-          <a class="host-name" href="${esc(m.home_url)}">${esc(m.host)}</a>${m.is_self ? ' <span class="badge bg-info">hub</span>' : ''}
+          <a class="host-name" href="${esc(m.home_url)}">${esc(m.host)}</a>${m.is_self ? ' <span class="badge bg-primary-subtle text-primary-emphasis">hub</span>' : ''}
           <div>${ip}${others ? ` <span class="small text-muted" title="Other interfaces">(also ${others})</span>` : ''}</div>${seen}</td>
-      <td>${isRebooting ? '<span class="badge bg-danger">rebooting…</span> ' : ''}${badge(m)}${versionMark(m)}${healthMark(m)}
-          ${m.version ? `<span class="font-monospace small trunc mt-1" title="${esc(m.version)}">${esc(m.version)}</span>` : lastVer}
-          ${m.meta ? `<span class="small text-muted font-monospace trunc" title="${esc(m.meta)}">${esc(m.meta)}</span>` : ''}
-          ${[up, upgraded].filter(Boolean).join(' · ')}</td>
-      <td class="text-end text-nowrap"><div class="d-inline-flex gap-1 row-actions">${homeLink}${healthBtn}${rebootBtn}${forgetBtn}</div></td>
+      <td>${healthMark(m) || healthBtn || (m.online ? '—' : 'Offline')}</td>
+      <td>${versionMark(m)}
+          ${m.version ? `<span class="font-monospace small trunc" title="${esc(m.version)}">${esc(m.version)}</span>` : lastVer}
+          ${m.meta && !m.meta.endsWith(m.version) ? `<span class="small text-muted font-monospace trunc" title="${esc(m.meta)}">${esc(m.meta)}</span>` : ''}
+          ${isRebooting ? '<span class="badge bg-warning text-dark">rebooting…</span>' : m.online ? badge(m) : ''}</td>
+      <td>${up}<div>${upgraded}</div></td>
+      <td class="text-end">${actions.get(m.host) ? `<button class="btn" aria-label="Actions for ${esc(m.host)}" onclick="openActions('${esc(m.host)}')">•••</button>` : ''}</td>
     </tr>`;
   });
   $('machines').innerHTML = rows.length ? rows.join('')
-    : '<tr><td colspan="4" class="text-muted text-center py-4">No machines advertise Nexus yet.</td></tr>';
+    : '<tr><td colspan="6" class="text-muted text-center py-4">No machines advertise Nexus yet.</td></tr>';
   $('machines-card').classList.toggle('stale', stale);
   $('stale-note').hidden = !stale;
   renderLatest();
+  if ($('actions').open) {
+    const buttons = actions.get($('action-host').textContent);
+    if (!buttons) $('actions').close();
+    else if ($('action-list').dataset.buttons !== buttons) $('actions').close();
+  }
   renderLogTabs();
   updateRunBtn();
 }
@@ -340,6 +399,9 @@ function toggleAll(on) {
 }
 
 function updateRunBtn() {
+  $('bulk').hidden = !selected.size;
+  $('select-all').checked = selected.size > 0 && selected.size === machines.filter(selectable).length;
+  $('select-all').indeterminate = selected.size > 0 && !$('select-all').checked;
   $('run-btn').disabled = selected.size === 0;
   $('run-btn').textContent = `Upgrade ${selected.size} selected`;
 }
@@ -393,6 +455,7 @@ function appendLog(text) {
 }
 
 function followLog(host) {
+  $('logs').open = true;
   if (logSource) logSource.close();
   $('log').textContent = '';
   logHost = host;
@@ -505,7 +568,10 @@ $('upgrade-form').addEventListener('submit', async e => {
     selected.clear();
     await refresh(false);
     const first = Object.keys(data.results).find(h => data.results[h].started);
-    if (first) followLog(first);
+    if (first) {
+      followLog(first);
+      $('logs').scrollIntoView({block: 'nearest'});
+    }
   } finally {
     updateRunBtn();
   }
