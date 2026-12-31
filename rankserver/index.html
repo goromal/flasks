@@ -709,6 +709,7 @@
             <div class="rankables-realpath" id="rankSourceRow" style="display: none;">
                 <span class="realpath-label">Top N from <span id="rankSourceDir"></span>:</span>
                 <input id="rankSourceCount" type="number" min="1" value="10" style="width: 5em;">
+                <button class="btn btn-sm" onclick="pickRankSourceDir()">Change directory&hellip;</button>
                 <button class="btn btn-sm" onclick="saveRankSource()">Save</button>
                 <button class="btn btn-sm btn-danger" onclick="cancelRankSource()">Cancel</button>
             </div>
@@ -1019,6 +1020,7 @@
         let _pickerMode = 'rankables';   // 'rankables' | 'stampdir' | 'rankdir'
         let _watchDir = null;
         let _rankSourceDir = null;
+        let _rankSourceEditing = null;   // rank_dir of the source being edited, null when adding
 
         function loadRankablesInfo() {
             fetch('{{ urlroot }}api/rankables-info')
@@ -1043,6 +1045,8 @@
 
         function closeDirPicker() {
             document.getElementById('dirPicker').style.display = 'none';
+            // Back to the source form if the picker was opened from it.
+            if (_pickerMode === 'rankdir' && _rankSourceDir) showRankSourceForm();
         }
 
         function loadPickerDirs(path) {
@@ -1086,8 +1090,6 @@
             if (_pickerMode === 'rankdir') {
                 _rankSourceDir = _pickerPath;
                 closeDirPicker();
-                document.getElementById('rankSourceDir').textContent = _rankSourceDir;
-                document.getElementById('rankSourceRow').style.display = 'flex';
                 return;
             }
             if (_pickerMode === 'stampdir') {
@@ -1283,11 +1285,16 @@
                         const span = document.createElement('span');
                         span.className = 'realpath-value';
                         span.textContent = source.rank_dir + ' — top ' + source.top_n;
+                        const edit = document.createElement('button');
+                        edit.className = 'btn btn-sm';
+                        edit.textContent = 'Edit';
+                        edit.onclick = () => editRankSource(source);
                         const btn = document.createElement('button');
                         btn.className = 'btn btn-sm btn-danger';
                         btn.textContent = 'Remove';
                         btn.onclick = () => removeRankSource(source.rank_dir);
                         li.appendChild(span);
+                        li.appendChild(edit);
                         li.appendChild(btn);
                         list.appendChild(li);
                     });
@@ -1298,16 +1305,40 @@
         }
 
         function openRankSourceConfig() {
+            cancelRankSource();
+            document.getElementById('rankSourceCount').value = 10;
+            pickRankSourceDir();
+        }
+
+        function editRankSource(source) {
+            document.getElementById('dirPicker').style.display = 'none';
+            document.getElementById('watchTagRow').style.display = 'none';
+            _rankSourceEditing = source.rank_dir;
+            _rankSourceDir = source.rank_dir;
+            document.getElementById('rankSourceCount').value = source.top_n;
+            showRankSourceForm();
+        }
+
+        function showRankSourceForm() {
+            document.getElementById('rankSourceDir').textContent = _rankSourceDir;
+            document.getElementById('rankSourceRow').style.display = 'flex';
+            document.getElementById('rankSourceCount').focus();
+        }
+
+        function pickRankSourceDir() {
             _pickerMode = 'rankdir';
             document.getElementById('watchTagRow').style.display = 'none';
             document.getElementById('rankSourceRow').style.display = 'none';
-            document.getElementById('dirPicker').style.display = 'block';
-            loadPickerDirs(_pickerPath);
+            const picker = document.getElementById('dirPicker');
+            picker.style.display = 'block';
+            picker.scrollIntoView({block: 'nearest'});
+            loadPickerDirs(_rankSourceDir || _pickerPath);
         }
 
         function cancelRankSource() {
             document.getElementById('rankSourceRow').style.display = 'none';
             _rankSourceDir = null;
+            _rankSourceEditing = null;
         }
 
         function saveRankSource() {
@@ -1316,10 +1347,17 @@
                 showStatus('Choose a directory and a positive top N', true);
                 return;
             }
+            const body = {rank_dir: _rankSourceDir, top_n: count};
+            if (_rankSourceEditing) {
+                body.replaces = _rankSourceEditing;
+                if (_rankSourceDir !== _rankSourceEditing
+                    && !confirm('Replace source ' + _rankSourceEditing + '\nwith ' + _rankSourceDir
+                        + '?\nItems linked from the old directory leave this ranking.')) return;
+            }
             fetch('{{ urlroot }}api/rank-sources', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({rank_dir: _rankSourceDir, top_n: count})
+                body: JSON.stringify(body)
             })
             .then(r => r.json())
             .then(data => {
@@ -1342,7 +1380,11 @@
             })
             .then(r => r.json())
             .then(data => {
-                if (data.success) { showStatus('Rank source removed'); loadRankSources(); }
+                if (data.success) {
+                    if (_rankSourceEditing === path) cancelRankSource();
+                    showStatus('Rank source removed');
+                    loadRankSources();
+                }
                 else showStatus('Error: ' + (data.error || 'Unknown error'), true);
             })
             .catch(err => showStatus('Error: ' + err.message, true));

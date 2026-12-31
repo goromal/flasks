@@ -12,6 +12,23 @@ def test_top_names_reads_completed_order():
         rankops.top_names(state, ["a.png", "b.png", "c.png"], 2)
 
 
+def test_put_rank_source_edits_in_place():
+    a, b = {"rank_dir": "/a", "top_n": 1}, {"rank_dir": "/b", "top_n": 2}
+    a5, c = {"rank_dir": "/a", "top_n": 5}, {"rank_dir": "/c", "top_n": 3}
+    assert rankops.put_rank_source([a], b) == [a, b]
+    assert rankops.put_rank_source([a, b], a5) == [a5, b]
+    assert rankops.put_rank_source([a, b], a5, replaces="/a") == [a5, b]
+    assert rankops.put_rank_source([a, b], c, replaces="/a") == [c, b]
+
+
+def test_put_rank_source_rejects_stale_or_duplicate_edit():
+    a, b = {"rank_dir": "/a", "top_n": 1}, {"rank_dir": "/b", "top_n": 2}
+    with pytest.raises(ValueError):
+        rankops.put_rank_source([a, b], b, replaces="/a")
+    with pytest.raises(ValueError):
+        rankops.put_rank_source([b], a, replaces="/a")
+
+
 def test_scan_stamps_counts_rankable_only():
     listing = [
         "stamped.a.x.png", "stamped.a.y.mp4", "stamped.a.z.webp",

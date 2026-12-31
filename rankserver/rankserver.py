@@ -192,8 +192,11 @@ def source_top_names(path, count):
     return rankops.top_names(state, file_map, count)
 
 
-def sync_symlinks(cfg):
-    """Mirror watched stamp files and ranked source selections into RES_DIR."""
+def sync_symlinks(cfg, dropped_source=None):
+    """Mirror watched stamp files and ranked source selections into RES_DIR.
+
+    Links into `dropped_source`, a directory that is no longer a rank source,
+    are removed unless another selection still wants them."""
     warnings = linksync.sync_links(RES_DIR, rankops.get_watches(cfg))
     selections = []
     for source in rankops.get_rank_sources(cfg):
@@ -205,6 +208,8 @@ def sync_symlinks(cfg):
             selections.append((path, source_top_names(path, count)))
         except (OSError, ValueError) as e:
             warnings.append("rank source {} unavailable ({}); links kept".format(path, e))
+    if dropped_source:
+        selections.append((dropped_source, []))
     warnings += linksync.sync_rank_sources(RES_DIR, selections)
     return warnings
 
@@ -740,6 +745,7 @@ def add_rank_source():
     data = flask.request.get_json(silent=True) or {}
     raw_path = data.get("rank_dir")
     count = data.get("top_n")
+    replaces = data.get("replaces")  # rank_dir of the source being edited
     if not isinstance(raw_path, str) or not raw_path:
         return flask.jsonify({"success": False, "error": "Missing rank directory"}), 400
     path = os.path.realpath(raw_path)
@@ -752,12 +758,14 @@ def add_rank_source():
     except (OSError, ValueError) as e:
         return flask.jsonify({"success": False, "error": "Source ranking unavailable: {}".format(e)}), 400
     cfg, _ = load_config()
-    sources = rankops.get_rank_sources(cfg)
-    sources = [s for s in sources if os.path.realpath(s.get("rank_dir", "")) != path]
-    sources.append({"rank_dir": path, "top_n": count})
-    cfg["rank_sources"] = sources
+    try:
+        cfg["rank_sources"] = rankops.put_rank_source(
+            rankops.get_rank_sources(cfg), {"rank_dir": path, "top_n": count}, replaces)
+    except ValueError as e:
+        return flask.jsonify({"success": False, "error": str(e)}), 400
     save_config(cfg)
-    return flask.jsonify({"success": True, "warnings": sync_symlinks(cfg)})
+    dropped = replaces if replaces != path else None
+    return flask.jsonify({"success": True, "warnings": sync_symlinks(cfg, dropped)})
 
 
 @bp.route("/api/rank-sources", methods=["DELETE"])
