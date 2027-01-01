@@ -83,6 +83,8 @@ def create_app(
     rebooting = {}
     # host -> monotonic time its verified unlock page last answered (memory only).
     unlock_seen = {}
+    # Hosts in `rebooting` that have stopped answering since the request.
+    went_down = set()
     rebooting_lock = threading.Lock()
     latest = latest or LatestVersion()
     # Refresh the changelog as soon as the version check sees master move.
@@ -175,8 +177,13 @@ def create_app(
                     unlock_seen[h] = now
                 if p.get("online"):
                     unlock_seen.pop(h, None)
-                if p.get("online") or u.get("service"):
+                # A machine answers for a few seconds after accepting a reboot,
+                # so only clear the flag once it has actually gone down.
+                if h in rebooting and not p.get("online"):
+                    went_down.add(h)
+                if (p.get("online") and h in went_down) or u.get("service"):
                     rebooting.pop(h, None)
+                    went_down.discard(h)
         latest_version = latest.get()
         changes.get()  # Never blocks; starts a refresh if master moved.
         views = [
@@ -260,6 +267,7 @@ def create_app(
             return jsonify({"error": str(e)}), e.status or 503
         with rebooting_lock:
             rebooting[host] = time.monotonic()
+            went_down.discard(host)
         return jsonify({"rebooting": host}), 202
 
     @bp.route("/api/forget/<host>", methods=["POST"])
