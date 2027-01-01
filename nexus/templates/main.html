@@ -248,6 +248,37 @@ function badge(m) {
   return `<span class="badge ${cls}">${spin}${esc(s)}</span>`;
 }
 
+// Encrypted disk, from the machine's advertisement (a hint; never authorizes anything).
+function fdeMark(m) {
+  if (!m.fde) return '';
+  const remote = m.fde.remote;
+  const title = remote ? 'Encrypted disk; remote unlock' : 'Encrypted disk; unlock at the keyboard';
+  return ` <span class="badge bg-light text-dark border" title="${title}">&#128274;${remote ? '' : ' local'}</span>`;
+}
+
+// Where an offline machine is in its boot. Only a verified early-boot endpoint
+// (local CA, certificate naming this host) is reported as waiting for unlock.
+function bootStateMark(m) {
+  const spin = '<span class="spinner-border spinner-border-sm me-1" style="width:.7rem;height:.7rem"></span>';
+  const u = m.unlock || {};
+  switch (m.boot_state) {
+    case 'awaiting_unlock':
+      return '<span class="badge bg-warning text-dark" title="Its verified early-boot unlock page is waiting for the disk passphrase">&#128274; awaiting unlock</span>';
+    case 'unlocking':
+      return `<span class="badge bg-warning text-dark">${spin}unlocking</span>`;
+    case 'locked_out':
+      return `<span class="badge bg-danger" title="Too many wrong passphrases">unlock locked out (${esc(u.locked_out_seconds)} s)</span>`;
+    case 'starting':
+      return `<span class="badge bg-info-subtle text-info-emphasis">${spin}starting services</span>`;
+    case 'unverified':
+      return `<span class="badge bg-danger" title="${esc(u.error || 'Identity not verified')}">&#9888; unverified unlock endpoint</span>`;
+    case 'rebooting':
+      return `<span class="badge bg-warning text-dark">${spin}rebooting</span>`;
+    default:
+      return 'Offline';
+  }
+}
+
 function versionMark(m) {
   if (m.behind_latest === true) return ` <span class="badge bg-warning-subtle text-warning-emphasis" title="Behind master (${esc(latest)})">behind</span>`;
   if (m.behind_latest === false) return '';
@@ -350,9 +381,9 @@ function render() {
       <td><input class="form-check-input" type="checkbox" aria-label="Select ${esc(m.host)}" ${selectable(m) ? '' : 'disabled'}
            ${selected.has(m.host) ? 'checked' : ''} onchange="toggle('${esc(m.host)}', this.checked)"></td>
       <td><span class="dot ${m.online ? 'on' : 'off'} me-2" title="${m.online ? 'online' : 'offline'}"></span>
-          <a class="host-name" href="${esc(m.home_url)}">${esc(m.host)}</a>${m.is_self ? ' <span class="badge bg-primary-subtle text-primary-emphasis">hub</span>' : ''}
+          <a class="host-name" href="${esc(m.home_url)}">${esc(m.host)}</a>${fdeMark(m)}${m.is_self ? ' <span class="badge bg-primary-subtle text-primary-emphasis">hub</span>' : ''}
           <div>${ip}${others ? ` <span class="small text-muted" title="Other interfaces">(also ${others})</span>` : ''}</div>${seen}</td>
-      <td>${healthMark(m) || healthBtn || (m.online ? '—' : 'Offline')}</td>
+      <td>${healthMark(m) || healthBtn || (m.online ? '—' : bootStateMark(m))}</td>
       <td>${versionMark(m)}
           ${m.version ? `<span class="font-monospace small trunc" title="${esc(m.version)}">${esc(m.version)}</span>` : lastVer}
           ${m.meta && !m.meta.endsWith(m.version) ? `<span class="small text-muted font-monospace trunc" title="${esc(m.meta)}">${esc(m.meta)}</span>` : ''}

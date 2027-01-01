@@ -1,4 +1,5 @@
 import json
+import ssl
 import threading
 import time
 import urllib.error
@@ -42,13 +43,33 @@ def summarize_health(checks):
     }
 
 
-class Spokes:
-    """HTTP client for each machine's anix-upgrade-ui API (and landing page)."""
+UNLOCK_STATES = ("awaiting", "checking", "no_prompt")
 
-    def __init__(self, base_url=default_base_url, timeout=TIMEOUT_S, health_ttl=HEALTH_SUMMARY_TTL_S):
+
+def unlock_url(ip, port):
+    host = f"[{ip}]" if ":" in ip else ip
+    return f"https://{host}:{port}" if port != 443 else f"https://{host}"
+
+
+class Spokes:
+    """HTTP client for each machine's anix-upgrade-ui API (and landing page),
+    plus the early-boot unlock endpoint (fde-unlockd) of encrypted machines."""
+
+    def __init__(
+        self,
+        base_url=default_base_url,
+        timeout=TIMEOUT_S,
+        health_ttl=HEALTH_SUMMARY_TTL_S,
+        unlock_ca=None,
+        urlopen=urllib.request.urlopen,
+    ):
         self.base_url = base_url
         self.timeout = timeout
         self.health_ttl = health_ttl
+        # The local CA that signs every fde-unlockd certificate. Without it no
+        # unlock endpoint is ever treated as verified.
+        self.unlock_ca = unlock_ca
+        self._urlopen = urlopen
         self._health_cache = {}  # host -> (monotonic time, summary or None)
         self._health_lock = threading.Lock()
 
@@ -76,8 +97,9 @@ class Spokes:
             raise SpokeError(f"unreachable: {getattr(e, 'reason', e)}")
         return raw
 
-    def probe(self, host, ip, upgrade_path):
-        """Online status plus upgrade state. Never raises."""
+    def probe(self, host, ip, upgrade_path, fde=None):
+        """Online status plus upgrade state; for an offline machine that
+        advertised remote unlock, also its early-boot endpoint. Never raises."""
         try:
             if upgrade_path:
                 data = json.loads(self._request(host, self._url(host, ip, upgrade_path, "status")))
@@ -94,7 +116,51 @@ class Spokes:
             self._request(host, self.base_url(host, ip) + "/")
             return {"online": True}
         except (SpokeError, ValueError):
+            if fde and fde.get("remote"):
+                return {"online": False, "unlock": self.unlock_status(host, ip, fde)}
             return {"online": False}
+
+    def unlock_status(self, host, ip, fde):
+        """Query an encrypted machine's early-boot unlock endpoint. Never raises.
+
+        The endpoint counts as the machine's only when TLS verifies against the
+        local CA with the certificate naming `host`, and the service reports
+        the same hostname. Port 443 is nginx once the machine has booted, so a
+        verified server that is not fde-unlockd means services are starting.
+        Returns {"reachable": bool, "verified": bool, ...}.
+        """
+        port = (fde or {}).get("https")
+        if not ip or not port:
+            return {"reachable": False, "verified": False}
+        if not self.unlock_ca:
+            return {"reachable": False, "verified": False, "error": "no unlock CA configured"}
+        ctx = ssl.create_default_context(cafile=self.unlock_ca)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        # Connect to the stable address but verify the certificate names the host.
+        req = urllib.request.Request(unlock_url(ip, port) + "/api/status", headers={"Host": host})
+        try:
+            with self._urlopen(req, timeout=self.timeout, context=_HostnameContext(ctx, host)) as resp:
+                data = json.loads(resp.read())
+        except ssl.SSLCertVerificationError as e:
+            return {"reachable": True, "verified": False, "error": f"identity not verified: {e.verify_message}"}
+        except (urllib.error.HTTPError, ValueError):
+            # TLS verified, but not fde-unlockd: nginx after switch-root.
+            return {"reachable": True, "verified": True, "service": False}
+        except (urllib.error.URLError, OSError) as e:
+            reason = getattr(e, "reason", e)
+            if isinstance(reason, ssl.SSLCertVerificationError):
+                return {"reachable": True, "verified": False, "error": f"identity not verified: {reason.verify_message}"}
+            return {"reachable": False, "verified": False}
+        if not isinstance(data, dict) or bare_name(data.get("host")) != host or data.get("state") not in UNLOCK_STATES:
+            return {"reachable": True, "verified": True, "service": False}
+        return {
+            "reachable": True,
+            "verified": True,
+            "service": True,
+            "state": data["state"],
+            "locked_out_seconds": int(data.get("locked_out_seconds") or 0),
+            "failures_remaining": data.get("failures_remaining"),
+        }
 
     def probe_all(self, machines):
         """machines: {host: {ip, upgrade, ...}} -> {host: probe result}, in parallel."""
@@ -102,7 +168,7 @@ class Spokes:
             return {}
         with ThreadPoolExecutor(max_workers=min(16, len(machines))) as pool:
             futures = {
-                host: pool.submit(self.probe, host, m.get("ip"), m.get("upgrade"))
+                host: pool.submit(self.probe, host, m.get("ip"), m.get("upgrade"), m.get("fde"))
                 for host, m in machines.items()
             }
             return {host: f.result() for host, f in futures.items()}
@@ -197,3 +263,22 @@ class Spokes:
                 if not line:
                     return
                 yield line
+
+
+def bare_name(name):
+    return str(name or "").strip().rstrip(".").lower().removesuffix(".local")
+
+
+class _HostnameContext:
+    """An SSLContext proxy whose wrap_socket verifies `server_hostname` as the
+    machine's name even though urllib connects by IP address."""
+
+    def __init__(self, ctx, hostname):
+        self._ctx = ctx
+        self._hostname = hostname
+
+    def wrap_socket(self, sock, server_hostname=None, **kwargs):
+        return self._ctx.wrap_socket(sock, server_hostname=self._hostname, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._ctx, name)

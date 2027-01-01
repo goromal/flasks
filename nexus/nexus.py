@@ -2,6 +2,8 @@ import argparse
 import os
 import shlex
 import socket
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from flask import Blueprint, Flask, Response, jsonify, render_template, request
@@ -11,6 +13,38 @@ from roster import Roster, bare_host
 from spokes import OPTION_KEYS, SpokeError, Spokes
 
 DEFAULT_STATE_DIR = "~/.local/state/nexus"
+# After Nexus asks a machine to reboot, show "rebooting" (not "offline") this long.
+REBOOT_GRACE_S = 15 * 60
+
+
+def boot_state(probe, fde, rebooting_since=None, now=None):
+    """Where a machine is in its boot, from its latest probe.
+
+    ready             the normal system answers (health is reported separately)
+    awaiting_unlock   the verified early-boot endpoint is waiting for a passphrase
+    unlocking         it is checking a passphrase
+    locked_out        it refuses attempts for now after repeated wrong passphrases
+    starting          unlocked (or past early boot) but normal services not up yet
+    unverified        something answers at the unlock endpoint whose identity
+                      does not verify: never send it a passphrase
+    rebooting         Nexus asked it to reboot recently and it has not come back
+    offline           nothing answers
+    """
+    now = time.monotonic() if now is None else now
+    if probe.get("online"):
+        return "ready"
+    unlock = probe.get("unlock") or {}
+    recent_reboot = rebooting_since is not None and now - rebooting_since < REBOOT_GRACE_S
+    if unlock.get("reachable"):
+        if not unlock.get("verified"):
+            return "unverified"
+        if unlock.get("service"):
+            if unlock.get("locked_out_seconds"):
+                return "locked_out"
+            return {"awaiting": "awaiting_unlock", "checking": "unlocking"}.get(unlock.get("state"), "starting")
+        return "starting"
+    return "rebooting" if recent_reboot else "offline"
+
 
 
 def _upgrade_opts(data):
@@ -35,9 +69,13 @@ def create_app(
     spokes=None,
     latest=None,
     changes=None,
+    unlock_ca=None,
 ):
     roster = Roster(os.path.expanduser(state_dir), browse_cmd=browse_cmd)
-    spokes = spokes or Spokes()
+    spokes = spokes or Spokes(unlock_ca=unlock_ca)
+    # host -> monotonic time Nexus asked it to reboot (memory only).
+    rebooting = {}
+    rebooting_lock = threading.Lock()
     latest = latest or LatestVersion()
     # Refresh the changelog as soon as the version check sees master move.
     changes = changes or RecentChanges(head=lambda: getattr(latest, "sha", None))
@@ -99,6 +137,16 @@ def create_app(
             # {total, passing, failing: [names], warning: [names]} over recurring checks; None when
             # the spoke has no bitd, predates the health API, or did not answer.
             "health": probe.get("health"),
+            # Non-secret FDE capability hint from the machine's advertisement.
+            "fde": rec.get("fde"),
+            "boot_state": boot_state(probe, rec.get("fde"), rebooting.get(host)),
+            # Only a verified early-boot endpoint; lockout seconds when refusing.
+            "unlock": {
+                k: v
+                for k, v in (probe.get("unlock") or {}).items()
+                if k in ("verified", "state", "locked_out_seconds", "failures_remaining", "error")
+            }
+            or None,
         }
 
     @bp.route("/")
@@ -111,6 +159,10 @@ def create_app(
         machines = roster.list()
         probes = spokes.probe_all(machines)
         machines = roster.observe(probes)
+        with rebooting_lock:
+            for h, p in probes.items():
+                if p.get("online") or (p.get("unlock") or {}).get("service"):
+                    rebooting.pop(h, None)
         latest_version = latest.get()
         changes.get()  # Never blocks; starts a refresh if master moved.
         views = [
@@ -192,6 +244,8 @@ def create_app(
             spokes.reboot(host, rec.get("ip"), rec["upgrade"])
         except SpokeError as e:
             return jsonify({"error": str(e)}), e.status or 503
+        with rebooting_lock:
+            rebooting[host] = time.monotonic()
         return jsonify({"rebooting": host}), 202
 
     @bp.route("/api/forget/<host>", methods=["POST"])
@@ -220,11 +274,18 @@ def main():
         default="avahi-browse",
         help="avahi-browse command used for mDNS discovery",
     )
+    parser.add_argument(
+        "--unlock-ca",
+        type=str,
+        default=None,
+        help="CA certificate that signs machines' early-boot unlock endpoints",
+    )
     args = parser.parse_args()
     app = create_app(
         args.subdomain,
         args.state_dir,
         browse_cmd=shlex.split(args.avahi_browse_bin),
+        unlock_ca=args.unlock_ca,
     )
     app.run(host="0.0.0.0", port=args.port, debug=False, threaded=True)
 

@@ -44,6 +44,35 @@ def _parse_txt(field):
     )
 
 
+def parse_fde(value):
+    """Parse the `fde` TXT record, e.g. "v1;remote=1;https=443;ssh=2222".
+
+    Advertisements are only hints: they say where a machine's early-boot unlock
+    endpoints should be, never that a target is trusted. Unknown versions are
+    kept as {"version": n} so newer spokes degrade to "encrypted" without
+    enabling anything.
+    """
+    if not value:
+        return None
+    parts = value.split(";")
+    m = re.fullmatch(r"v(\d+)", parts[0].strip())
+    if not m:
+        return None
+    version = int(m.group(1))
+    if version != 1:
+        return {"version": version}
+    fields = dict(p.split("=", 1) for p in parts[1:] if "=" in p)
+    rec = {"version": 1, "remote": fields.get("remote") == "1"}
+    for key in ("https", "ssh"):
+        try:
+            port = int(fields[key])
+        except (KeyError, ValueError):
+            continue
+        if 0 < port < 65536:
+            rec[key] = port
+    return rec
+
+
 def _is_loopback(address):
     try:
         return ipaddress.ip_address(address.split("%", 1)[0]).is_loopback
@@ -110,6 +139,8 @@ def parse_avahi(text, iface_metrics=None):
             "ips": ips,
             "home": info.get("home", "/"),
             "upgrade": info.get("upgrade") or None,
+            # Non-secret FDE capability hint; None for unencrypted machines.
+            "fde": parse_fde(info.get("fde")),
         }
     return records
 
