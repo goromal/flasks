@@ -18,9 +18,13 @@ REBOOT_GRACE_S = 15 * 60
 # After its unlock page was last seen, show "starting" (not "offline") this long:
 # the page stops at switch-root, a few seconds before normal services answer.
 UNLOCKED_GRACE_S = 5 * 60
+# A machine's normal HTTPS server keeps answering for a few seconds while it
+# shuts down, with a certificate that is not the unlock page's. Only report an
+# unverified endpoint once it has persisted this long.
+UNVERIFIED_SETTLE_S = 30
 
 
-def boot_state(probe, fde, rebooting_since=None, now=None, unlock_seen=None):
+def boot_state(probe, fde, rebooting_since=None, now=None, unlock_seen=None, unverified_since=None):
     """Where a machine is in its boot, from its latest probe.
 
     ready             the normal system answers (health is reported separately)
@@ -41,6 +45,8 @@ def boot_state(probe, fde, rebooting_since=None, now=None, unlock_seen=None):
     recent_reboot = rebooting_since is not None and now - rebooting_since < REBOOT_GRACE_S
     if unlock.get("reachable"):
         if not unlock.get("verified"):
+            if unverified_since is not None and now - unverified_since < UNVERIFIED_SETTLE_S:
+                return "rebooting" if recent_reboot else "offline"
             return "unverified"
         if unlock.get("service"):
             if unlock.get("locked_out_seconds"):
@@ -83,6 +89,8 @@ def create_app(
     rebooting = {}
     # host -> monotonic time its verified unlock page last answered (memory only).
     unlock_seen = {}
+    # host -> monotonic time an unverified endpoint was first seen in a row.
+    unverified_since = {}
     # Hosts in `rebooting` that have stopped answering since the request.
     went_down = set()
     rebooting_lock = threading.Lock()
@@ -151,7 +159,8 @@ def create_app(
             "health": probe.get("health"),
             # Non-secret FDE capability hint from the machine's advertisement.
             "fde": rec.get("fde"),
-            "boot_state": boot_state(probe, rec.get("fde"), rebooting.get(host), unlock_seen=unlock_seen.get(host)),
+            "boot_state": boot_state(probe, rec.get("fde"), rebooting.get(host), unlock_seen=unlock_seen.get(host),
+                                     unverified_since=unverified_since.get(host)),
             # Only a verified early-boot endpoint; lockout seconds when refusing.
             "unlock": {
                 k: v
@@ -177,6 +186,10 @@ def create_app(
                 u = p.get("unlock") or {}
                 if u.get("service") and u.get("verified"):
                     unlock_seen[h] = now
+                if u.get("reachable") and not u.get("verified"):
+                    unverified_since.setdefault(h, now)
+                else:
+                    unverified_since.pop(h, None)
                 if p.get("online"):
                     unlock_seen.pop(h, None)
                 # A machine answers for a few seconds after accepting a reboot,

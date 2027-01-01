@@ -7,7 +7,7 @@ import urllib.error
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from nexus import REBOOT_GRACE_S, UNLOCKED_GRACE_S, boot_state
+from nexus import REBOOT_GRACE_S, UNLOCKED_GRACE_S, UNVERIFIED_SETTLE_S, boot_state
 from spokes import Spokes, unlock_url
 
 FDE = {"version": 1, "remote": True, "https": 443, "ssh": 2222}
@@ -43,6 +43,14 @@ def test_boot_state_after_unlock_page_stops():
     # The page stops at switch-root, before normal services answer.
     assert boot_state(off, FDE, rebooting_since=100.0, now=200.0, unlock_seen=190.0) == "starting"
     assert boot_state(off, FDE, now=190.0 + UNLOCKED_GRACE_S + 1, unlock_seen=190.0) == "offline"
+
+
+def test_unverified_only_after_it_persists():
+    bad = {"online": False, "unlock": {"reachable": True, "verified": False}}
+    # The normal server answering briefly during shutdown.
+    assert boot_state(bad, FDE, rebooting_since=100.0, now=103.0, unverified_since=101.0) == "rebooting"
+    assert boot_state(bad, FDE, now=103.0, unverified_since=101.0) == "offline"
+    assert boot_state(bad, FDE, now=101.0 + UNVERIFIED_SETTLE_S, unverified_since=101.0) == "unverified"
 
 
 def test_unlock_url_formats():
