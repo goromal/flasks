@@ -653,7 +653,7 @@ function openUnlockDialog(m, kind) {
   $('unlock-error').hidden = true;
   $('unlock-title').textContent = kind === 'resupply' ? `Unlock ${m.host}` : `Reboot ${m.host}?`;
   $('unlock-intro').textContent = kind === 'resupply'
-    ? 'The last passphrase was rejected. Enter it again; it is sent when the prompt is ready.'
+    ? 'That passphrase was rejected. Enter the correct one; it is sent as soon as the machine asks again.'
     : 'Its disk is encrypted. Enter the passphrase now to unlock it as soon as it reaches its unlock prompt, or reboot without one and unlock it later.'
       + (m.is_self ? ' This is the Nexus hub: keep this tab open and it delivers the passphrase itself while the hub is down.' : '');
   $('unlock-entry').hidden = !secure;
@@ -731,7 +731,17 @@ async function rebootAndUnlock(host, passphrase) {
   }
 }
 
+// Hosts whose rejection already opened the correction prompt once.
+const correctionOffered = new Set();
+
 function renderDeliveries() {
+  // Ask for the correction right away; the banner's Enter again reopens it.
+  for (const d of deliveries.values()) {
+    if (d.state !== 'rejected') { correctionOffered.delete(d.host); continue; }
+    if (correctionOffered.has(d.host) || document.querySelector('dialog[open]')) continue;
+    correctionOffered.add(d.host);
+    openUnlockDialog({host: d.host}, 'resupply');
+  }
   $('unlock-banner').innerHTML = [...deliveries.values()].map(d => {
     const m = machines.find(x => x.host === d.host);
     const done = DELIVERY_DONE.includes(d.state);
@@ -741,7 +751,7 @@ function renderDeliveries() {
       ? ' This browser cannot reach its unlock page; does it trust the local CA?' : '';
     const h = esc(d.host);
     const buttons = [
-      d.state === 'rejected' ? `<button class="btn btn-sm btn-outline-dark" onclick="openUnlockDialog({host: '${h}'}, 'resupply')">Enter again</button>` : '',
+      d.state === 'rejected' ? `<button class="btn btn-sm btn-primary" onclick="openUnlockDialog({host: '${h}'}, 'resupply')">Enter again</button>` : '',
       done ? `<button class="btn btn-sm btn-outline-secondary" onclick="deliveries.delete('${h}'); renderDeliveries()">Dismiss</button>`
         : `<button class="btn btn-sm btn-outline-secondary" onclick="deliveries.get('${h}')?.cancel()">Cancel</button>`,
     ].join(' ');
