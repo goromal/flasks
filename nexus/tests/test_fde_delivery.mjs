@@ -6,7 +6,8 @@ import test from 'node:test';
 
 const html = readFileSync(new URL('../templates/main.html', import.meta.url), 'utf8');
 const code = html.split('// BEGIN fde-delivery')[1].split('// END fde-delivery')[0];
-const {createUnlockDelivery, unlockBaseUrl} = new Function(`${code}; return {createUnlockDelivery, unlockBaseUrl};`)();
+const {createUnlockDelivery, unlockBaseUrl, readUnlockStatus, directBootState} = new Function(
+  `${code}; return {createUnlockDelivery, unlockBaseUrl, readUnlockStatus, directBootState};`)();
 
 // A scripted fde-unlockd: `script` is a list of status objects (or null for
 // unreachable) served one per poll; the last one repeats.
@@ -138,4 +139,28 @@ test('an unlock from elsewhere ends a pending correction', async () => {
   await d.done;
   assert.equal(d.state, 'unlocked');
   assert.equal(posts(m.calls).length, 1);
+});
+
+test('direct reads map to boot states and check identity', async () => {
+  const read = s => readUnlockStatus({host: 'ats', ip: '192.0.2.10', port: 443,
+    fetchImpl: async url => {
+      assert.equal(url, 'https://192.0.2.10/api/status');
+      if (s === null) throw new TypeError('Failed to fetch');
+      return {ok: true, json: async () => s};
+    }});
+  assert.equal(directBootState(await read(null)), 'offline');
+  assert.equal(directBootState(await read({host: 'ats', state: 'awaiting', locked_out_seconds: 0})), 'awaiting_unlock');
+  assert.equal(directBootState(await read({host: 'ats', state: 'checking'})), 'unlocking');
+  assert.equal(directBootState(await read({host: 'ats', state: 'no_prompt'})), 'starting');
+  assert.equal(directBootState(await read({host: 'ats', state: 'awaiting', locked_out_seconds: 9})), 'locked_out');
+  assert.equal(directBootState(await read({host: 'nx', state: 'awaiting'})), 'unverified');
+  assert.equal(directBootState(await read({unexpected: true})), 'offline');
+});
+
+test('an unlock after the fact delivers at once to a waiting machine', async () => {
+  const m = fakeMachine({script: [awaiting()], onUnlock: async () => [200, {result: 'accepted'}]});
+  const d = start(m);
+  await d.done;
+  assert.equal(d.state, 'unlocked');
+  assert.equal(m.calls.filter(c => c.url.endsWith('/api/status')).length, 1);
 });
