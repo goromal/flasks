@@ -643,7 +643,7 @@ const DELIVERY_TEXT = {
 };
 let unlockFor = null;  // {host, kind: 'reboot' | 'resupply'} while the dialog is open
 
-function fdeRebootable(m) { return !!(m.fde && m.fde.remote && m.fde.https && m.ip); }
+function fdeRebootable(m) { return !!(m.fde && m.fde.remote && m.fde.https && (m.unlock_ip || m.ip)); }
 function deliveryActive(host) { const d = deliveries.get(host); return !!d && !DELIVERY_DONE.includes(d.state); }
 
 function openUnlockDialog(m, kind) {
@@ -709,7 +709,7 @@ async function rebootAndUnlock(host, passphrase) {
   const go = async () => {
     if (deliveryActive(host)) { alert(`A reboot and unlock of ${host} is already pending.`); return; }
     if (!await sendReboot(host)) return;
-    const d = createUnlockDelivery({host, ip: m.ip, port: m.fde.https, passphrase, onUpdate: renderDeliveries});
+    const d = createUnlockDelivery({host, ip: m.unlock_ip || m.ip, port: m.fde.https, passphrase, onUpdate: renderDeliveries});
     passphrase = null;
     deliveries.set(host, d);
     renderDeliveries();

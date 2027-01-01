@@ -178,7 +178,14 @@ class Roster:
             stamp = _now()
             for host, rec in records.items():
                 # Keep what probes remembered (last_online, last_version, last_upgraded).
-                machines[host] = dict(machines.get(host, {}), **rec, last_seen=stamp)
+                merged = dict(machines.get(host, {}), **rec, last_seen=stamp)
+                # A sighting while a machine boots or shuts down can carry only
+                # IPv6; keep its IPv4 address, which early boot (DHCP, the unlock
+                # certificate) relies on.
+                ipv4 = next((a for a in rec.get("ips") or [] if ":" not in a), None)
+                if ipv4:
+                    merged["last_ipv4"] = ipv4
+                machines[host] = merged
             self._write(machines)
 
     def observe(self, probes):

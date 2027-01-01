@@ -119,3 +119,11 @@ def test_probe_only_checks_unlock_for_remote_unlock_machines():
     assert s.probe("nx", "192.0.2.86", "/anix-upgrade/", FDE)["unlock"]["state"] == "awaiting"
     assert "unlock" not in s.probe("dell", "192.0.2.50", "/anix-upgrade/", {"version": 1, "remote": False})
     assert "unlock" not in s.probe("plain", "192.0.2.51", "/anix-upgrade/", None)
+
+
+def test_probe_all_uses_the_last_ipv4_for_the_unlock_page():
+    s, seen = spokes_with({"host": "nx", "state": "awaiting"})
+    s._request = lambda *a, **k: (_ for _ in ()).throw(__import__("spokes").SpokeError("down"))
+    out = s.probe_all({"nx": {"ip": "fd00::86", "last_ipv4": "192.0.2.86", "upgrade": "/anix-upgrade/", "fde": FDE}})
+    assert out["nx"]["unlock"]["state"] == "awaiting"
+    assert seen["url"] == "https://192.0.2.86/api/status"

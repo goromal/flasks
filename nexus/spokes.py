@@ -46,6 +46,12 @@ def summarize_health(checks):
 UNLOCK_STATES = ("awaiting", "checking", "no_prompt")
 
 
+def unlock_address(rec):
+    """Where a machine's early-boot unlock page answers: its last IPv4 address,
+    since the initrd only runs DHCPv4 and the certificate names that address."""
+    return rec.get("last_ipv4") or rec.get("ip")
+
+
 def unlock_url(ip, port):
     host = f"[{ip}]" if ":" in ip else ip
     return f"https://{host}:{port}" if port != 443 else f"https://{host}"
@@ -97,9 +103,10 @@ class Spokes:
             raise SpokeError(f"unreachable: {getattr(e, 'reason', e)}")
         return raw
 
-    def probe(self, host, ip, upgrade_path, fde=None):
+    def probe(self, host, ip, upgrade_path, fde=None, unlock_ip=None):
         """Online status plus upgrade state; for an offline machine that
-        advertised remote unlock, also its early-boot endpoint. Never raises."""
+        advertised remote unlock, also its early-boot endpoint (at unlock_ip,
+        default ip). Never raises."""
         try:
             if upgrade_path:
                 data = json.loads(self._request(host, self._url(host, ip, upgrade_path, "status")))
@@ -117,7 +124,7 @@ class Spokes:
             return {"online": True}
         except (SpokeError, ValueError):
             if fde and fde.get("remote"):
-                return {"online": False, "unlock": self.unlock_status(host, ip, fde)}
+                return {"online": False, "unlock": self.unlock_status(host, unlock_ip or ip, fde)}
             return {"online": False}
 
     def unlock_status(self, host, ip, fde):
@@ -168,7 +175,7 @@ class Spokes:
             return {}
         with ThreadPoolExecutor(max_workers=min(16, len(machines))) as pool:
             futures = {
-                host: pool.submit(self.probe, host, m.get("ip"), m.get("upgrade"), m.get("fde"))
+                host: pool.submit(self.probe, host, m.get("ip"), m.get("upgrade"), m.get("fde"), unlock_address(m))
                 for host, m in machines.items()
             }
             return {host: f.result() for host, f in futures.items()}

@@ -10,7 +10,7 @@ from flask import Blueprint, Flask, Response, jsonify, render_template, request
 
 from latest import LatestVersion, RecentChanges, is_behind
 from roster import Roster, bare_host
-from spokes import OPTION_KEYS, SpokeError, Spokes
+from spokes import OPTION_KEYS, SpokeError, Spokes, unlock_address
 
 DEFAULT_STATE_DIR = "~/.local/state/nexus"
 # After Nexus asks a machine to reboot, show "rebooting" (not "offline") this long.
@@ -109,6 +109,8 @@ def create_app(
         primary_ip_url = ip_url(ip) if ip else None
         return {
             "host": host,
+            # The address the browser delivers a Reboot-and-unlock passphrase to.
+            "unlock_ip": unlock_address(rec),
             "mdns": f"{host}.local",
             "ip": ip,
             "is_self": is_self,

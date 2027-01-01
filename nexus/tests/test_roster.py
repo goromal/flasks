@@ -189,3 +189,15 @@ def test_parse_avahi_carries_fde_hint():
     out = '=;eth0;IPv4;nx;_anix-nexus._tcp;local;nx.local;192.0.2.86;80;"fde=v1;remote=1;https=443;ssh=2222" "upgrade=/anix-upgrade/" "home=/"'
     rec = parse_avahi(out)["nx"]
     assert rec["fde"] == {"version": 1, "remote": True, "https": 443, "ssh": 2222}
+
+
+def test_merge_keeps_last_ipv4_through_ipv6_only_sightings(tmp_path):
+    from spokes import unlock_address
+    r = Roster(str(tmp_path))
+    r.merge({"nx": {"ip": "192.0.2.86", "ips": ["192.0.2.86", "fd00::86"]}})
+    # Seen mid-boot with only its IPv6 address.
+    r.merge({"nx": {"ip": "fd00::86", "ips": ["fd00::86"]}})
+    rec = r.list()["nx"]
+    assert rec["ip"] == "fd00::86" and rec["last_ipv4"] == "192.0.2.86"
+    assert unlock_address(rec) == "192.0.2.86"
+    assert unlock_address({"ip": "fd00::1"}) == "fd00::1"
