@@ -15,16 +15,20 @@ from spokes import OPTION_KEYS, SpokeError, Spokes
 DEFAULT_STATE_DIR = "~/.local/state/nexus"
 # After Nexus asks a machine to reboot, show "rebooting" (not "offline") this long.
 REBOOT_GRACE_S = 15 * 60
+# After its unlock page was last seen, show "starting" (not "offline") this long:
+# the page stops at switch-root, a few seconds before normal services answer.
+UNLOCKED_GRACE_S = 5 * 60
 
 
-def boot_state(probe, fde, rebooting_since=None, now=None):
+def boot_state(probe, fde, rebooting_since=None, now=None, unlock_seen=None):
     """Where a machine is in its boot, from its latest probe.
 
     ready             the normal system answers (health is reported separately)
     awaiting_unlock   the verified early-boot endpoint is waiting for a passphrase
     unlocking         it is checking a passphrase
     locked_out        it refuses attempts for now after repeated wrong passphrases
-    starting          unlocked (or past early boot) but normal services not up yet
+    starting          unlocked (or past early boot) but normal services not up yet,
+                      including the gap after its unlock page stops at switch-root
     unverified        something answers at the unlock endpoint whose identity
                       does not verify: never send it a passphrase
     rebooting         Nexus asked it to reboot recently and it has not come back
@@ -42,6 +46,8 @@ def boot_state(probe, fde, rebooting_since=None, now=None):
             if unlock.get("locked_out_seconds"):
                 return "locked_out"
             return {"awaiting": "awaiting_unlock", "checking": "unlocking"}.get(unlock.get("state"), "starting")
+        return "starting"
+    if unlock_seen is not None and now - unlock_seen < UNLOCKED_GRACE_S:
         return "starting"
     return "rebooting" if recent_reboot else "offline"
 
@@ -75,6 +81,8 @@ def create_app(
     spokes = spokes or Spokes(unlock_ca=unlock_ca)
     # host -> monotonic time Nexus asked it to reboot (memory only).
     rebooting = {}
+    # host -> monotonic time its verified unlock page last answered (memory only).
+    unlock_seen = {}
     rebooting_lock = threading.Lock()
     latest = latest or LatestVersion()
     # Refresh the changelog as soon as the version check sees master move.
@@ -139,7 +147,7 @@ def create_app(
             "health": probe.get("health"),
             # Non-secret FDE capability hint from the machine's advertisement.
             "fde": rec.get("fde"),
-            "boot_state": boot_state(probe, rec.get("fde"), rebooting.get(host)),
+            "boot_state": boot_state(probe, rec.get("fde"), rebooting.get(host), unlock_seen=unlock_seen.get(host)),
             # Only a verified early-boot endpoint; lockout seconds when refusing.
             "unlock": {
                 k: v
@@ -160,8 +168,14 @@ def create_app(
         probes = spokes.probe_all(machines)
         machines = roster.observe(probes)
         with rebooting_lock:
+            now = time.monotonic()
             for h, p in probes.items():
-                if p.get("online") or (p.get("unlock") or {}).get("service"):
+                u = p.get("unlock") or {}
+                if u.get("service") and u.get("verified"):
+                    unlock_seen[h] = now
+                if p.get("online"):
+                    unlock_seen.pop(h, None)
+                if p.get("online") or u.get("service"):
                     rebooting.pop(h, None)
         latest_version = latest.get()
         changes.get()  # Never blocks; starts a refresh if master moved.

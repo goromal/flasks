@@ -7,7 +7,7 @@ import urllib.error
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from nexus import REBOOT_GRACE_S, boot_state
+from nexus import REBOOT_GRACE_S, UNLOCKED_GRACE_S, boot_state
 from spokes import Spokes, unlock_url
 
 FDE = {"version": 1, "remote": True, "https": 443, "ssh": 2222}
@@ -36,6 +36,13 @@ def test_boot_state_rebooting_grace():
     assert boot_state(off, FDE, rebooting_since=100.0, now=100.0 + REBOOT_GRACE_S + 1) == "offline"
     # A reachable locked machine is never reported as merely rebooting.
     assert boot_state(verified("awaiting"), FDE, rebooting_since=100.0, now=160.0) == "awaiting_unlock"
+
+
+def test_boot_state_after_unlock_page_stops():
+    off = {"online": False, "unlock": {"reachable": False, "verified": False}}
+    # The page stops at switch-root, before normal services answer.
+    assert boot_state(off, FDE, rebooting_since=100.0, now=200.0, unlock_seen=190.0) == "starting"
+    assert boot_state(off, FDE, now=190.0 + UNLOCKED_GRACE_S + 1, unlock_seen=190.0) == "offline"
 
 
 def test_unlock_url_formats():
