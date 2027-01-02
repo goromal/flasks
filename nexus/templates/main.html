@@ -35,6 +35,8 @@
     .trunc { display: block; max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #health-dialog { background: var(--bs-body-bg); color: var(--bs-body-color); border: 0; border-radius: 8px; padding: 0; width: min(640px, calc(100vw - 32px)); box-shadow: 0 .5rem 2rem rgba(0,0,0,.3); }
     #health-dialog::backdrop { background: rgba(0,0,0,.4); }
+    #unlock-dialog { background: var(--bs-body-bg); color: var(--bs-body-color); border: 0; border-radius: 8px; padding: 0; width: min(520px, calc(100vw - 32px)); box-shadow: 0 .5rem 2rem rgba(0,0,0,.3); }
+    #unlock-dialog::backdrop { background: rgba(0,0,0,.4); }
     .health-list .check { padding: .5rem 0; border-top: 1px solid var(--bs-border-color); }
     .health-list .check:first-child { border-top: 0; }
     .health-list .detail { white-space: pre-line; overflow-wrap: anywhere; }
@@ -104,6 +106,8 @@
       <button class="btn btn-sm btn-outline-secondary" id="refresh-btn" onclick="refresh(true)">↻ Rediscover</button>
     </div>
   </div>
+  <div id="hub-down" class="alert alert-warning py-2" role="status" hidden></div>
+  <div id="unlock-banner" role="status" aria-live="polite"></div>
   <div class="card mb-4" id="machines-card">
     <div class="card-body p-0">
       <div class="table-responsive">
@@ -190,7 +194,177 @@
   </div>
   <div class="px-3 py-2" id="health-body"></div>
 </dialog>
+<dialog id="unlock-dialog">
+  <div class="p-3">
+    <h5 id="unlock-title" class="mb-2"></h5>
+    <p class="small mb-2" id="unlock-intro"></p>
+    <div id="unlock-entry">
+      <label for="unlock-pass" class="form-label small fw-semibold">Disk passphrase</label>
+      <input type="password" id="unlock-pass" class="form-control" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="form-check mt-1">
+        <input type="checkbox" id="unlock-show" class="form-check-input" onchange="$('unlock-pass').type = this.checked ? 'text' : 'password'">
+        <label class="form-check-label small" for="unlock-show">Show</label>
+      </div>
+      <p class="small text-muted mt-2 mb-0">It stays only in this tab's memory and goes straight to the machine's
+        early-boot unlock page over TLS once its prompt appears, never through the hub. It is dropped after delivery,
+        after 15 minutes, or on cancel. Keep this tab open and the device awake: refreshing, closing or suspending it
+        stops the delivery, and the machine then waits for a manual unlock. Browser memory is not guaranteed to be
+        securely erased.</p>
+    </div>
+    <p id="unlock-insecure" class="small mb-0" hidden>&#9888; This page was loaded over plain HTTP, so it cannot take a
+      passphrase safely. <a id="unlock-https-link">Open Nexus over HTTPS</a> to reboot and unlock in one step.</p>
+    <p id="unlock-error" class="small text-danger mt-2 mb-0" hidden></p>
+  </div>
+  <div class="d-flex flex-wrap gap-2 justify-content-end p-3 pt-0">
+    <button type="button" class="btn btn-outline-secondary" onclick="closeUnlockDialog()">Cancel</button>
+    <button type="button" class="btn btn-outline-danger" id="unlock-plain">Reboot without passphrase</button>
+    <button type="button" class="btn btn-danger" id="unlock-go">Reboot and unlock</button>
+  </div>
+</dialog>
 
+<script id="fde-delivery">
+// BEGIN fde-delivery
+// Delivers a passphrase entered at Reboot to one machine's early-boot unlock
+// page, straight from this tab, so it works even while the hub itself is down.
+// The passphrase lives only in this closure: never in the DOM after entry,
+// storage, URLs, logs, or the hub. The browser's TLS check against the local CA
+// plus the page's own host name is what identifies the machine.
+//
+// States: waiting (for the prompt), delivering, rejected (needs a corrected
+// passphrase), unlocked, locked_out, expired, cancelled, failed.
+function unlockBaseUrl(ip, port) {
+  const h = ip.includes(':') ? `[${ip}]` : ip;
+  return `https://${h}${port && port !== 443 ? `:${port}` : ''}`;
+}
+
+// One status read of a machine's early-boot page. Never throws. `identity` is
+// false when the page answers as a different machine.
+async function readUnlockStatus({host, ip, port, fetchImpl = (...a) => fetch(...a), requestTimeoutMs = 5000}) {
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctl && setTimeout(() => ctl.abort(), requestTimeoutMs);
+  try {
+    const r = await fetchImpl(unlockBaseUrl(ip, port) + '/api/status', {mode: 'cors', credentials: 'omit',
+      cache: 'no-store', referrerPolicy: 'no-referrer', signal: ctl?.signal});
+    if (!r.ok) return {reachable: false};
+    const s = await r.json();
+    if (!s || typeof s.state !== 'string') return {reachable: false};
+    return {...s, reachable: true, identity: s.host === host};
+  } catch (e) {
+    return {reachable: false};  // Down, booted, the running system's server, or an untrusted certificate.
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+// The Nexus boot state for a direct read (used while the hub does not answer).
+function directBootState(r) {
+  if (!r || !r.reachable) return 'offline';
+  if (!r.identity) return 'unverified';
+  if (r.locked_out_seconds > 0) return 'locked_out';
+  return {awaiting: 'awaiting_unlock', checking: 'unlocking'}[r.state] || 'starting';
+}
+
+function createUnlockDelivery({host, ip, port, passphrase, fetchImpl = (...a) => fetch(...a),
+    sleep = ms => new Promise(r => setTimeout(r, ms)), now = () => Date.now(), onUpdate = () => {},
+    timeoutMs = 15 * 60 * 1000, pollMs = 3000, requestTimeoutMs = 5000, maxDeliveries = 3}) {
+  const base = unlockBaseUrl(ip, port);
+  const deadline = now() + timeoutMs;
+  let pass = passphrase || null;
+  let deliveries = 0;
+  // failures_remaining before a delivery whose verdict was lost, else null.
+  let uncertain = null;
+  let sawPrompt = false;
+  const d = {host, state: 'waiting', detail: '', reachable: false, done: null};
+  const TERMINAL = ['unlocked', 'locked_out', 'expired', 'cancelled', 'failed'];
+
+  function set(state, detail = '') {
+    if (TERMINAL.includes(d.state)) return;
+    d.state = state; d.detail = detail;
+    if (TERMINAL.includes(state) || state === 'rejected') pass = null;
+    onUpdate(d);
+  }
+
+  async function call(path, init = {}) {
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctl && setTimeout(() => ctl.abort(), requestTimeoutMs);
+    try {
+      return await fetchImpl(base + path, {...init, mode: 'cors', credentials: 'omit', cache: 'no-store',
+        referrerPolicy: 'no-referrer', signal: ctl?.signal});
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function status() {
+    const r = await readUnlockStatus({host, ip, port, fetchImpl, requestTimeoutMs});
+    return r.reachable ? r : null;
+  }
+
+  async function deliver(s) {
+    deliveries += 1;
+    set('delivering');
+    let r, body = {};
+    try {
+      r = await call('/api/unlock', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({passphrase: pass})});
+      body = await r.json().catch(() => ({}));
+    } catch (e) {
+      r = null;
+    }
+    if (r && r.ok && body.result === 'accepted') return set('unlocked');
+    if (r && r.ok && body.result === 'rejected') return set('rejected', `${s.failures_remaining - 1} attempts left before a lockout`);
+    if (r && r.status === 429) return set('locked_out', `Try again in ${body.retry_after_seconds || '?'} s`);
+    if (r && r.status === 409) { deliveries -= 1; return set('waiting'); }  // Not consumed.
+    // Lost response or no verdict: the next status decides.
+    uncertain = s.failures_remaining;
+    set('waiting', 'Checking whether the passphrase was accepted');
+  }
+
+  async function run() {
+    while (!TERMINAL.includes(d.state)) {
+      if (now() > deadline) { set('expired', 'Nothing was sent after the time limit; unlock it later'); break; }
+      const s = await status();
+      if (TERMINAL.includes(d.state)) break;
+      d.reachable = !!s;
+      if (s && s.host !== host) { set('failed', `The unlock page answered as ${s.host}`); break; }
+      if (uncertain !== null) {
+        if (!s || s.state === 'no_prompt') { set('unlocked'); break; }
+        if (s.state === 'awaiting') {
+          const consumed = s.failures_remaining < uncertain;
+          uncertain = null;
+          if (consumed) { set('rejected', `${s.failures_remaining} attempts left before a lockout`); continue; }
+        }
+      }
+      if (s && s.locked_out_seconds > 0) { set('locked_out', `Try again in ${s.locked_out_seconds} s`); break; }
+      if (s && s.state === 'awaiting') {
+        sawPrompt = true;
+        if (pass && d.state !== 'rejected') {
+          if (deliveries >= maxDeliveries) { set('failed', 'No verdict after repeated attempts; unlock it manually'); break; }
+          await deliver(s);
+          continue;
+        }
+      } else if (sawPrompt && d.state === 'rejected' && (!s || s.state === 'no_prompt')) {
+        // Unlocked elsewhere (another device or SSH) while waiting for a correction.
+        set('unlocked', 'Unlocked from elsewhere');
+        break;
+      }
+      onUpdate(d);
+      await sleep(pollMs);
+    }
+  }
+
+  d.cancel = () => set('cancelled');
+  // A corrected passphrase after a rejection.
+  d.resupply = p => {
+    if (d.state !== 'rejected' || !p) return;
+    pass = p; deliveries = 0;
+    set('waiting');
+  };
+  d.done = run();
+  return d;
+}
+// END fde-delivery
+</script>
 <script>
 const BASE = {{ subdomain|tojson }};
 const $ = id => document.getElementById(id);
@@ -246,6 +420,37 @@ function badge(m) {
   const cls = {success: 'bg-success-subtle text-success-emphasis', failed: 'bg-danger', running: 'bg-warning text-dark'}[s] || 'bg-secondary';
   const spin = s === 'running' ? '<span class="spinner-border spinner-border-sm me-1" style="width:.7rem;height:.7rem"></span>' : '';
   return `<span class="badge ${cls}">${spin}${esc(s)}</span>`;
+}
+
+// Encrypted disk, from the machine's advertisement (a hint; never authorizes anything).
+function fdeMark(m) {
+  if (!m.fde) return '';
+  const remote = m.fde.remote;
+  const title = remote ? 'Encrypted disk; remote unlock' : 'Encrypted disk; unlock at the keyboard';
+  return ` <span class="badge bg-light text-dark border" title="${title}">&#128274;${remote ? '' : ' local'}</span>`;
+}
+
+// Where an offline machine is in its boot. Only a verified early-boot endpoint
+// (local CA, certificate naming this host) is reported as waiting for unlock.
+function bootStateMark(m) {
+  const spin = '<span class="spinner-border spinner-border-sm me-1" style="width:.7rem;height:.7rem"></span>';
+  const u = m.unlock || {};
+  switch (m.boot_state) {
+    case 'awaiting_unlock':
+      return '<span class="badge bg-warning text-dark" title="Its verified early-boot unlock page is waiting for the disk passphrase">&#128274; awaiting unlock</span>';
+    case 'unlocking':
+      return `<span class="badge bg-warning text-dark">${spin}unlocking</span>`;
+    case 'locked_out':
+      return `<span class="badge bg-danger" title="Too many wrong passphrases">unlock locked out (${esc(u.locked_out_seconds)} s)</span>`;
+    case 'starting':
+      return `<span class="badge bg-info-subtle text-info-emphasis">${spin}starting services</span>`;
+    case 'unverified':
+      return `<span class="badge bg-danger" title="${esc(u.error || 'Identity not verified')}">&#9888; unverified unlock endpoint</span>`;
+    case 'rebooting':
+      return `<span class="badge bg-warning text-dark">${spin}rebooting</span>`;
+    default:
+      return 'Offline';
+  }
 }
 
 function versionMark(m) {
@@ -306,7 +511,8 @@ function render() {
   const behind = online.filter(m => m.behind_latest).length;
   $('summary').textContent = `${machines.length} machines · ${online.length} online${behind ? ` · ${behind} online behind master` : ''}`;
   settleReboots();
-  const rows = machines.map(m => {
+  const rows = machines.map(m0 => {
+    const m = effective(m0);
     if (!selectable(m)) selected.delete(m.host);
     const healthBtn = m.can_upgrade && m.online && !stale
       ? `<button class="btn btn-sm btn-outline-secondary" onclick="showHealth('${esc(m.host)}')" title="bitd check results">Health</button>` : '';
@@ -345,14 +551,16 @@ function render() {
       ? `<div class="small text-muted">not advertised over mDNS; last seen ${esc(m.last_seen)}</div>` : '';
     const lastVer = !m.online && m.last_version
       ? `${versionMark({behind_latest: m.last_version_behind})}<span class="font-monospace small text-muted trunc mt-1" title="Last known version: ${esc(m.last_version)}">last: ${esc(m.last_version)}</span>` : '';
-    actions.set(m.host, rebootBtn + forgetBtn);
-    return `<tr class="${m.online ? '' : 'row-offline'}">
+    const unlockBtn = unlockable(m)
+      ? `<button class="btn btn-sm btn-primary" onclick="startUnlock('${esc(m.host)}')" title="Enter the disk passphrase">Unlock</button>` : '';
+    actions.set(m.host, unlockBtn + rebootBtn + forgetBtn);
+    return `<tr class="${m.online ? '' : 'row-offline'}${hubDown && !fdeRebootable(m) ? ' opacity-50' : ''}">
       <td><input class="form-check-input" type="checkbox" aria-label="Select ${esc(m.host)}" ${selectable(m) ? '' : 'disabled'}
            ${selected.has(m.host) ? 'checked' : ''} onchange="toggle('${esc(m.host)}', this.checked)"></td>
       <td><span class="dot ${m.online ? 'on' : 'off'} me-2" title="${m.online ? 'online' : 'offline'}"></span>
-          <a class="host-name" href="${esc(m.home_url)}">${esc(m.host)}</a>${m.is_self ? ' <span class="badge bg-primary-subtle text-primary-emphasis">hub</span>' : ''}
+          <a class="host-name" href="${esc(m.home_url)}">${esc(m.host)}</a>${fdeMark(m)}${m.is_self ? ' <span class="badge bg-primary-subtle text-primary-emphasis">hub</span>' : ''}
           <div>${ip}${others ? ` <span class="small text-muted" title="Other interfaces">(also ${others})</span>` : ''}</div>${seen}</td>
-      <td>${healthMark(m) || healthBtn || (m.online ? '—' : 'Offline')}</td>
+      <td>${healthMark(m) || healthBtn || (m.online ? '—' : bootStateMark(m))}${unlockBtn ? ` ${unlockBtn}` : ''}${unlockHint(m)}</td>
       <td>${versionMark(m)}
           ${m.version ? `<span class="font-monospace small trunc" title="${esc(m.version)}">${esc(m.version)}</span>` : lastVer}
           ${m.meta && !m.meta.endsWith(m.version) ? `<span class="small text-muted font-monospace trunc" title="${esc(m.meta)}">${esc(m.meta)}</span>` : ''}
@@ -363,7 +571,8 @@ function render() {
   });
   $('machines').innerHTML = rows.length ? rows.join('')
     : '<tr><td colspan="6" class="text-muted text-center py-4">No machines advertise Nexus yet.</td></tr>';
-  $('machines-card').classList.toggle('stale', stale);
+  // While the hub is down, only rows this tab cannot check directly are stale.
+  $('machines-card').classList.toggle('stale', stale && !hubDown);
   $('stale-note').hidden = !stale;
   renderLatest();
   if ($('actions').open) {
@@ -415,6 +624,7 @@ async function refresh(force) {
     const moved = data.latest && data.latest !== latest;
     latest = data.latest || latest;
     stale = false;
+    setHubDown(false);
     if (moved) setTimeout(refreshChanges, 5000);  // The hub refetches it once master moves.
     render();
     try {
@@ -423,23 +633,222 @@ async function refresh(force) {
     } catch (e) {}
   } catch (e) {
     console.error('refresh failed', e);
+    if (++hubFailures >= 2) setHubDown(true);
   }
 }
 
 async function reboot(host) {
-  const hub = machines.find(m => m.host === host)?.is_self;
-  const msg = `Reboot ${host}?` + (hub ? '\n\nThis is the Nexus hub: this page will be unreachable until it is back.' : '');
+  const m = machines.find(x => x.host === host);
+  if ($('actions').open) $('actions').close();
+  if (m && fdeRebootable(m)) { openUnlockDialog(m, 'reboot'); return; }
+  const msg = `Reboot ${host}?` + (m?.is_self ? '\n\nThis is the Nexus hub: this page will be unreachable until it is back.' : '');
   if (!confirm(msg)) return;
+  await sendReboot(host);
+}
+
+// Returns true when the reboot was accepted, or when the hub went away before
+// answering (it may be rebooting itself).
+async function sendReboot(host) {
   try {
     const r = await fetch(`${BASE}/api/reboot/${encodeURIComponent(host)}`, {method: 'POST'});
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) { alert(`${host}: ${data.error || 'reboot failed'}`); return; }
-    rebooting[host] = Date.now();
-    render();
+    if (!r.ok) { alert(`${host}: ${data.error || 'reboot failed'}`); return false; }
   } catch (e) {
-    alert(`${host}: ${e}`);
+    if (!machines.find(x => x.host === host)?.is_self) { alert(`${host}: ${e}`); return false; }
+  }
+  rebooting[host] = Date.now();
+  render();
+  return true;
+}
+
+// --- Reboot and unlock (encrypted machines with a remote unlock page) ---
+const deliveries = new Map();  // host -> delivery from createUnlockDelivery
+const DELIVERY_DONE = ['unlocked', 'locked_out', 'expired', 'cancelled', 'failed'];
+const DELIVERY_TEXT = {
+  waiting: 'waiting for its unlock prompt', delivering: 'sending the passphrase…',
+  rejected: 'passphrase rejected', unlocked: 'unlocked; starting services', locked_out: 'unlock locked out',
+  expired: 'passphrase dropped, nothing sent', cancelled: 'cancelled; passphrase dropped', failed: 'passphrase not delivered',
+};
+let unlockFor = null;  // {host, kind: 'reboot' | 'resupply'} while the dialog is open
+
+function fdeRebootable(m) { return !!(m.fde && m.fde.remote && m.fde.https && (m.unlock_ip || m.ip)); }
+function deliveryActive(host) { const d = deliveries.get(host); return !!d && !DELIVERY_DONE.includes(d.state); }
+
+function openUnlockDialog(m, kind) {
+  const secure = window.isSecureContext && location.protocol === 'https:';
+  unlockFor = {host: m.host, kind};
+  takePassphrase();
+  $('unlock-error').hidden = true;
+  $('unlock-title').textContent = kind === 'reboot' ? `Reboot ${m.host}?` : `Unlock ${m.host}`;
+  $('unlock-intro').textContent = {
+    resupply: 'That passphrase was rejected. Enter the correct one; it is sent as soon as the machine asks again.',
+    unlock: 'It is waiting for its disk passphrase.',
+    reboot: 'Its disk is encrypted. Enter the passphrase now to unlock it as soon as it reaches its unlock prompt, or reboot without one and unlock it later.'
+      + (m.is_self ? ' This is the Nexus hub: keep this tab open and it delivers the passphrase itself while the hub is down.' : ''),
+  }[kind];
+  $('unlock-entry').hidden = !secure;
+  $('unlock-insecure').hidden = secure;
+  $('unlock-https-link').href = `https://${location.host}${location.pathname}`;
+  $('unlock-go').hidden = !secure;
+  $('unlock-go').textContent = {resupply: 'Send', unlock: 'Unlock', reboot: 'Reboot and unlock'}[kind];
+  $('unlock-plain').hidden = kind !== 'reboot';
+  $('unlock-dialog').showModal();
+  if (secure) $('unlock-pass').focus();
+}
+
+// Reads and clears the field so the passphrase leaves the DOM right away.
+function takePassphrase() {
+  const p = $('unlock-pass').value;
+  $('unlock-pass').value = '';
+  $('unlock-show').checked = false;
+  $('unlock-pass').type = 'password';
+  return p;
+}
+
+function closeUnlockDialog() {
+  takePassphrase();
+  unlockFor = null;
+  if ($('unlock-dialog').open) $('unlock-dialog').close();
+}
+$('unlock-dialog').addEventListener('close', () => { takePassphrase(); unlockFor = null; });
+$('unlock-pass').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('unlock-go').click(); } });
+
+$('unlock-go').addEventListener('click', () => {
+  const target = unlockFor;
+  if (!target) return;
+  if (!$('unlock-pass').value) {
+    $('unlock-error').textContent = 'Enter the passphrase, or choose Reboot without passphrase.';
+    $('unlock-error').hidden = false;
+    return;
+  }
+  const p = takePassphrase();
+  closeUnlockDialog();
+  if (target.kind === 'resupply') { deliveries.get(target.host)?.resupply(p); renderDeliveries(); return; }
+  deliverPassphrase(target.host, p, target.kind === 'reboot');
+});
+
+$('unlock-plain').addEventListener('click', () => {
+  const host = unlockFor?.host;
+  closeUnlockDialog();
+  if (host) sendReboot(host);
+});
+
+// Reboot (optionally) and deliver the passphrase once the machine asks for it.
+async function deliverPassphrase(host, passphrase, withReboot) {
+  const m = machines.find(x => x.host === host);
+  if (!m) return;
+  const go = async () => {
+    if (deliveryActive(host)) { alert(`An unlock of ${host} is already pending.`); return; }
+    if (withReboot && !await sendReboot(host)) return;
+    const d = createUnlockDelivery({host, ip: m.unlock_ip || m.ip, port: m.fde.https, passphrase, onUpdate: renderDeliveries});
+    passphrase = null;
+    deliveries.set(host, d);
+    renderDeliveries();
+    await d.done;
+    renderDeliveries();
+  };
+  try {
+    // One pending delivery per machine across this browser's tabs.
+    if (navigator.locks) {
+      await navigator.locks.request(`nexus-fde-unlock:${host}`, {ifAvailable: true}, async lock => {
+        if (!lock) { alert(`An unlock of ${host} is already pending in another tab.`); return; }
+        await go();
+      });
+    } else {
+      await go();
+    }
+  } finally {
+    passphrase = null;
   }
 }
+
+// Hosts whose rejection already opened the correction prompt once.
+const correctionOffered = new Set();
+
+function renderDeliveries() {
+  // Ask for the correction right away; the banner's Enter again reopens it.
+  for (const d of deliveries.values()) {
+    if (d.state !== 'rejected') { correctionOffered.delete(d.host); continue; }
+    if (correctionOffered.has(d.host) || document.querySelector('dialog[open]')) continue;
+    correctionOffered.add(d.host);
+    openUnlockDialog({host: d.host}, 'resupply');
+  }
+  $('unlock-banner').innerHTML = [...deliveries.values()].map(d => {
+    const m = machines.find(x => x.host === d.host);
+    const done = DELIVERY_DONE.includes(d.state);
+    const cls = d.state === 'unlocked' ? 'alert-success' : done || d.state === 'rejected' ? 'alert-warning' : 'alert-info';
+    // Nexus sees the prompt but this browser cannot: usually an untrusted local CA.
+    const hint = d.state === 'waiting' && !d.reachable && m?.boot_state === 'awaiting_unlock'
+      ? ' This browser cannot reach its unlock page; does it trust the local CA?' : '';
+    const h = esc(d.host);
+    const buttons = [
+      d.state === 'rejected' ? `<button class="btn btn-sm btn-primary" onclick="openUnlockDialog({host: '${h}'}, 'resupply')">Enter again</button>` : '',
+      done ? `<button class="btn btn-sm btn-outline-secondary" onclick="deliveries.delete('${h}'); renderDeliveries()">Dismiss</button>`
+        : `<button class="btn btn-sm btn-outline-secondary" onclick="deliveries.get('${h}')?.cancel()">Cancel</button>`,
+    ].join(' ');
+    return `<div class="alert ${cls} py-2 d-flex flex-wrap align-items-center gap-2">
+      <span>&#128274; <strong>${h}</strong>: ${esc(DELIVERY_TEXT[d.state] || d.state)}${d.detail ? ` (${esc(d.detail)})` : ''}.${esc(hint)}</span>
+      <span class="ms-auto">${buttons}</span></div>`;
+  }).join('');
+}
+
+// Unlock after the fact: power cuts, reboots outside Nexus, or a failed delivery.
+function unlockable(m) { return fdeRebootable(m) && m.boot_state === 'awaiting_unlock' && !deliveryActive(m.host); }
+function startUnlock(host) {
+  const m = effective(machines.find(x => x.host === host) || {host});
+  if ($('actions').open) $('actions').close();
+  if (unlockable(m)) openUnlockDialog(m, 'unlock');
+}
+// A locked machine's own address serves its unlock page; SSH is the fallback.
+function unlockHint(m) {
+  if (m.online || !fdeRebootable(m) || !['awaiting_unlock', 'locked_out', 'unverified', 'offline', 'rebooting'].includes(m.boot_state)) return '';
+  const url = unlockBaseUrl(m.unlock_ip || m.ip, m.fde.https) + '/';
+  return `<div class="small text-muted mt-1">unlock page <a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a>
+    · <code title="From any anixpkgs machine">anix-unlock ${esc(m.host)}</code></div>`;
+}
+
+// While the hub does not answer (rebooting, locked, or crashed), this tab reads
+// each encrypted machine's unlock page itself so it can still unlock them,
+// including the hub. Other rows keep their last known state.
+let hubFailures = 0;
+let hubDown = false;
+const direct = {};  // host -> last readUnlockStatus() result
+function effective(m) {
+  if (!hubDown || !fdeRebootable(m)) return m;
+  return {...m, online: false, boot_state: directBootState(direct[m.host]), unlock: direct[m.host] || null};
+}
+function setHubDown(down) {
+  if (!down) hubFailures = 0;
+  if (down === hubDown) return;
+  hubDown = down;
+  const hub = machines.find(m => m.is_self);
+  const url = hub && fdeRebootable(hub) ? unlockBaseUrl(hub.unlock_ip || hub.ip, hub.fde.https) + '/' : null;
+  $('hub-down').hidden = !down;
+  $('hub-down').innerHTML = down
+    ? `The Nexus hub${hub ? ` (${esc(hub.host)})` : ''} is not answering; it may be rebooting or waiting to be unlocked.
+       This tab keeps checking encrypted machines' unlock pages directly.`
+      + (url ? ` If this tab is closed or reloaded, unlock it at <a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a>
+       or with <code>anix-unlock ${esc(hub.host)}</code>.` : '')
+    : '';
+  if (down) { stale = true; pollDirect(); }
+  render();
+}
+async function pollDirect() {
+  while (hubDown) {
+    const targets = machines.filter(fdeRebootable);
+    const reads = await Promise.all(targets.map(m =>
+      readUnlockStatus({host: m.host, ip: m.unlock_ip || m.ip, port: m.fde.https})));
+    targets.forEach((m, i) => { direct[m.host] = reads[i]; });
+    if (!hubDown) break;
+    render();
+    await new Promise(r => setTimeout(r, 4000));
+  }
+}
+
+// A pending passphrase is lost on refresh or close; ask first.
+window.addEventListener('beforeunload', e => {
+  if ([...deliveries.keys()].some(deliveryActive)) { e.preventDefault(); e.returnValue = ''; }
+});
 
 async function forget(host) {
   await fetch(`${BASE}/api/forget/${encodeURIComponent(host)}`, {method: 'POST'});

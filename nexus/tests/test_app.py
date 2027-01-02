@@ -103,9 +103,11 @@ class FakeSpokes:
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.dead_port = _free_port()
+        # Hosts that stop answering mid-test, as after a reboot.
+        self.stopped = set()
 
     def base_url(self, host, ip=None):
-        if host.startswith("down"):
+        if host.startswith("down") or host in self.stopped:
             return f"http://127.0.0.1:{self.dead_port}/{host}"
         return f"http://127.0.0.1:{self.port}/{host}"
 
@@ -296,6 +298,19 @@ def test_reboot_proxies_to_spoke(client, fake):
     assert resp.status_code == 202
     assert resp.get_json() == {"rebooting": "jetson"}
     assert fake.reboots == ["jetson"]
+
+
+def test_rebooting_survives_probes_before_the_machine_goes_down(client, fake):
+    client.post("/api/reboot/jetson")
+    # It still answers for a few seconds after accepting the reboot.
+    assert by_host(client.get("/api/machines"))["jetson"]["boot_state"] == "ready"
+    fake.stopped.add("jetson")
+    assert by_host(client.get("/api/machines"))["jetson"]["boot_state"] == "rebooting"
+    fake.stopped.discard("jetson")
+    assert by_host(client.get("/api/machines"))["jetson"]["boot_state"] == "ready"
+    # Back up: a later outage is no longer a requested reboot.
+    fake.stopped.add("jetson")
+    assert by_host(client.get("/api/machines"))["jetson"]["boot_state"] == "offline"
 
 
 def test_reboot_errors(client, fake):

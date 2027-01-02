@@ -4,7 +4,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from roster import Roster, bare_host, parse_avahi, parse_route_metrics
+from roster import Roster, bare_host, parse_avahi, parse_fde, parse_route_metrics
 
 AVAHI_OUT = "\n".join([
     "+;eth0;IPv4;ats;_anix-nexus._tcp;local",
@@ -33,9 +33,10 @@ def test_parse_avahi_prefers_ipv4_and_filters_type():
         "ips": ["192.0.2.10", "192.0.2.11"],
         "home": "/",
         "upgrade": "/anix-upgrade/",
+        "fde": None,
     }
     # IPv6-only host keeps its v6 address; missing upgrade TXT -> None
-    assert recs["ats-pi"] == {"ip": "fe80::2", "ips": ["fe80::2"], "home": "/", "upgrade": None}
+    assert recs["ats-pi"] == {"ip": "fe80::2", "ips": ["fe80::2"], "home": "/", "upgrade": None, "fde": None}
 
 
 DUAL_HOMED = "\n".join([
@@ -172,3 +173,31 @@ def test_observe_remembers_last_upgrade_time(tmp_path):
     r.observe({"ats": {"online": False}})
     r.observe({"ats": {"online": True, "version": "1.2.3"}})
     assert r.list()["ats"]["last_upgraded"] == latest
+
+
+def test_parse_fde_records():
+    assert parse_fde(None) is None
+    assert parse_fde("garbage") is None
+    assert parse_fde("v1;remote=1;https=443;ssh=2222") == {"version": 1, "remote": True, "https": 443, "ssh": 2222}
+    assert parse_fde("v1;remote=0") == {"version": 1, "remote": False}
+    # Bad ports are dropped, unknown versions only say "encrypted".
+    assert parse_fde("v1;remote=1;https=99999;ssh=x") == {"version": 1, "remote": True}
+    assert parse_fde("v2;anything") == {"version": 2}
+
+
+def test_parse_avahi_carries_fde_hint():
+    out = '=;eth0;IPv4;nx;_anix-nexus._tcp;local;nx.local;192.0.2.86;80;"fde=v1;remote=1;https=443;ssh=2222" "upgrade=/anix-upgrade/" "home=/"'
+    rec = parse_avahi(out)["nx"]
+    assert rec["fde"] == {"version": 1, "remote": True, "https": 443, "ssh": 2222}
+
+
+def test_merge_keeps_last_ipv4_through_ipv6_only_sightings(tmp_path):
+    from spokes import unlock_address
+    r = Roster(str(tmp_path))
+    r.merge({"nx": {"ip": "192.0.2.86", "ips": ["192.0.2.86", "fd00::86"]}})
+    # Seen mid-boot with only its IPv6 address.
+    r.merge({"nx": {"ip": "fd00::86", "ips": ["fd00::86"]}})
+    rec = r.list()["nx"]
+    assert rec["ip"] == "fd00::86" and rec["last_ipv4"] == "192.0.2.86"
+    assert unlock_address(rec) == "192.0.2.86"
+    assert unlock_address({"ip": "fd00::1"}) == "fd00::1"
